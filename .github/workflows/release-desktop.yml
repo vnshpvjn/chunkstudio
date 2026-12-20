@@ -427,13 +427,43 @@ jobs:
           VITE_GITHUB_REPO: ${{ github.repository }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx --yes @tauri-apps/cli@^2 build --target universal-apple-darwin --bundles dmg,app
+          RAW_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          RAW_APPLE_CERT_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          RAW_APPLE_SIGNING_ID: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_PASS: ${{ secrets.APPLE_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          APPLE_OK=0
+          if [ -n "$RAW_APPLE_CERT" ]; then
+            CERT_TMP="$RUNNER_TEMP/check-apple-cert.p12"
+            if printf '%s' "$RAW_APPLE_CERT" | tr -d '\r\n ' | base64 --decode > "$CERT_TMP" 2>/dev/null && [ -s "$CERT_TMP" ]; then
+              if openssl pkcs12 -info -in "$CERT_TMP" -passin "pass:${RAW_APPLE_CERT_PASS}" -noout >/dev/null 2>&1; then
+                APPLE_OK=1
+              else
+                echo "::warning::APPLE_CERTIFICATE secret is not a valid PKCS#12 (.p12) with the given password; building ad-hoc universal DMG instead."
+              fi
+            else
+              echo "::warning::APPLE_CERTIFICATE secret could not be base64-decoded; building ad-hoc universal DMG instead."
+            fi
+            rm -f "$CERT_TMP"
+          fi
+          if [ "$APPLE_OK" -eq 1 ]; then
+            export APPLE_CERTIFICATE="$RAW_APPLE_CERT"
+            export APPLE_CERTIFICATE_PASSWORD="$RAW_APPLE_CERT_PASS"
+            [ -n "$RAW_APPLE_SIGNING_ID" ] && export APPLE_SIGNING_IDENTITY="$RAW_APPLE_SIGNING_ID"
+            [ -n "$RAW_APPLE_ID" ] && export APPLE_ID="$RAW_APPLE_ID"
+            [ -n "$RAW_APPLE_PASS" ] && export APPLE_PASSWORD="$RAW_APPLE_PASS"
+            [ -n "$RAW_APPLE_TEAM_ID" ] && export APPLE_TEAM_ID="$RAW_APPLE_TEAM_ID"
+            echo "Building signed & notarized macOS Universal DMG."
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            echo "Building ad-hoc macOS Universal DMG (no valid Apple Developer certificate configured)."
+          fi
+          npx --yes @tauri-apps/cli@^2 build --target universal-apple-darwin --bundles dmg,app
 
       - name: Stage macOS artifacts and checksums
         run: |
@@ -496,14 +526,23 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK 27
+      - name: Setup Android SDK & NDK 27
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Setup Rust stable (Android targets)
         uses: dtolnay/rust-toolchain@stable
@@ -710,11 +749,13 @@ jobs:
           else
             echo "No Apple Developer certificate secrets set; building unsigned sideloadable IPA..."
             npx --yes @tauri-apps/cli@^2 ios build --ci --build-number 1 --no-sign
-            APP_DIR="$(find src-tauri/gen/apple/build -name "*.app" -type d | head -n 1)"
+            APP_DIR="$(find src-tauri/gen/apple/build -name "*.app" -type d ! -name "*.dSYM" | head -n 1)"
             if [ -z "$APP_DIR" ]; then
-              echo "No iOS .app bundle found." >&2
+              echo "No iOS .app bundle found under src-tauri/gen/apple/build." >&2
+              find src-tauri/gen/apple/build -maxdepth 5 >&2 || true
               exit 1
             fi
+            echo "Packaging unsigned IPA from: $APP_DIR"
             STAGE="$RUNNER_TEMP/ipa-stage/Payload"
             mkdir -p "$STAGE"
             cp -R "$APP_DIR" "$STAGE/"

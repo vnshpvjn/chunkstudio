@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "tauri": "npx --yes @tauri-apps/cli@^2",
     "tauri:dev": "npx --yes @tauri-apps/cli@^2 dev",
     "tauri:build": "npx --yes @tauri-apps/cli@^2 build"
   },
