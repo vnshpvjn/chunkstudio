@@ -216,6 +216,7 @@ export const SegmentCard = React.memo(function SegmentCard({
       {/* Primary Content Area (focused, comfortable contrast) */}
       {isCollapsed ? (
         <div
+          dir="auto"
           className={`px-5 py-3 text-xs text-[#6B6B6B] dark:text-[#929292] truncate ${
             readingFont === 'mono' ? 'font-mono' : 'font-sans'
           }`}
@@ -225,6 +226,7 @@ export const SegmentCard = React.memo(function SegmentCard({
       ) : (
         <div>
           <pre
+            dir="auto"
             className={`max-h-[340px] overflow-y-auto whitespace-pre-wrap break-words px-5 py-4 text-[13.5px] sm:text-[14px] leading-[1.7] text-[#1A1A1A] dark:text-[#E2E2E2] selection:bg-neutral-300/60 dark:selection:bg-neutral-700 ${
               readingFont === 'mono' ? 'font-mono' : 'font-sans'
             }`}

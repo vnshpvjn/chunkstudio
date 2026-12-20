@@ -114,7 +114,40 @@ export function measureUnit(text: string, unit: LimitUnit): number {
   return unit === 'bytes' ? getUtf8ByteLength(text) : text.length;
 }
 
+const NO_SPACE_SCRIPT_RE =
+  /[\u2E80-\u9FFF\uF900-\uFAFF\u3040-\u30FF\u31F0-\u31FF\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF]/;
+
+const COMBINING_MARK_RE = /^\p{M}/u;
+
+let cachedWordSegmenter: Intl.Segmenter | null | undefined;
+function getWordSegmenter(): Intl.Segmenter | null {
+  if (cachedWordSegmenter !== undefined) return cachedWordSegmenter;
+  try {
+    cachedWordSegmenter =
+      typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+        ? new Intl.Segmenter(undefined, { granularity: 'word' })
+        : null;
+  } catch {
+    cachedWordSegmenter = null;
+  }
+  return cachedWordSegmenter;
+}
+
 export function countWordsFast(text: string): number {
+  if (!text) return 0;
+
+  // Use native Intl.Segmenter only when non-space-delimited scripts (CJK/Japanese/Thai/etc.) appear
+  if (NO_SPACE_SCRIPT_RE.test(text)) {
+    const seg = getWordSegmenter();
+    if (seg) {
+      let words = 0;
+      for (const part of seg.segment(text)) {
+        if (part.isWordLike) words++;
+      }
+      return words;
+    }
+  }
+
   let count = 0;
   let inWord = false;
   for (let i = 0; i < text.length; i++) {
@@ -126,7 +159,8 @@ export function countWordsFast(text: string): number {
       code === 13 ||
       code === 11 ||
       code === 12 ||
-      code === 160;
+      code === 160 ||
+      code === 0x3000;
     if (isSpace) {
       inWord = false;
     } else if (!inWord) {
@@ -165,15 +199,92 @@ export function computeChecksum(text: string): string {
   return formatChecksum(fnv1aUpdate(0x811c9dc5, text));
 }
 
-function avoidSurrogateSplit(text: string, idx: number, minIdx: number): number {
-  if (idx < text.length && idx > minIdx) {
+function isIndicVirama(code: number): boolean {
+  return (
+    code === 0x094d || // Devanagari
+    code === 0x09cd || // Bengali
+    code === 0x0a4d || // Gurmukhi
+    code === 0x0acd || // Gujarati
+    code === 0x0b4d || // Oriya
+    code === 0x0bcd || // Tamil
+    code === 0x0c4d || // Telugu
+    code === 0x0ccd || // Kannada
+    code === 0x0d4d || // Malayalam
+    code === 0x0e3a || // Thai phinthu
+    code === 0x0eba // Lao
+  );
+}
+
+function isJoinControlOrVariation(code: number): boolean {
+  return (
+    code === 0x200c || // ZWNJ (Persian, Malayalam, Indic)
+    code === 0x200d || // ZWJ (Indic conjuncts, emoji)
+    (code >= 0xfe00 && code <= 0xfe0f) // Variation selectors
+  );
+}
+
+function isHangulJamo(code: number): boolean {
+  return (
+    (code >= 0x1100 && code <= 0x11ff) ||
+    (code >= 0xa960 && code <= 0xa97f) ||
+    (code >= 0xd7b0 && code <= 0xd7ff)
+  );
+}
+
+function avoidGraphemeSplit(text: string, idx: number, minIdx: number): number {
+  if (idx >= text.length || idx <= minIdx) return idx;
+
+  // Fast path: pure ASCII boundary cannot split any grapheme cluster
+  const prevFast = text.charCodeAt(idx - 1);
+  const nextFast = text.charCodeAt(idx);
+  if (prevFast < 0x80 && nextFast < 0x80) return idx;
+
+  let safe = idx;
+  let guard = 0;
+
+  while (safe > minIdx && guard < 16) {
+    guard++;
+    const prev = text.charCodeAt(safe - 1);
+    const next = text.charCodeAt(safe);
+
+    // 1. UTF-16 surrogate pair
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      safe -= 1;
+      continue;
+    }
+
+    // 2. Join controls (ZWJ/ZWNJ), variation selectors, or Indic virama/halant conjuncts
+    if (isJoinControlOrVariation(prev) || isJoinControlOrVariation(next) || isIndicVirama(prev)) {
+      safe -= 1;
+      continue;
+    }
+
+    // 3. Combining marks, Arabic/Hebrew vowel diacritics, Indic vowel signs/nukta, Thai tones
+    const nextSlice = text.slice(safe, safe + 2);
+    if (COMBINING_MARK_RE.test(nextSlice)) {
+      safe -= 1;
+      continue;
+    }
+
+    // 4. Hangul Jamo cluster
+    if (isHangulJamo(prev) && isHangulJamo(next)) {
+      safe -= 1;
+      continue;
+    }
+
+    break;
+  }
+
+  // Always guarantee forward progress even on pathological combining-mark runs
+  if (safe <= minIdx) {
     const prev = text.charCodeAt(idx - 1);
     const next = text.charCodeAt(idx);
     if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-      return idx - 1;
+      return idx + 1 < text.length ? idx + 1 : idx;
     }
+    return idx;
   }
-  return idx;
+  return safe;
 }
 
 function findSafeWindowEnd(
@@ -183,7 +294,7 @@ function findSafeWindowEnd(
   unit: LimitUnit
 ): number {
   if (unit === 'chars') {
-    const end = avoidSurrogateSplit(text, Math.min(text.length, start + maxUnits), start);
+    const end = avoidGraphemeSplit(text, Math.min(text.length, start + maxUnits), start);
     return Math.max(start + 1, end);
   }
 
@@ -211,14 +322,16 @@ function findSafeWindowEnd(
     }
 
     if (bytes + cpBytes > maxUnits) {
-      return idx === start ? start + charStep : idx;
+      if (idx === start) return start + charStep;
+      const safe = avoidGraphemeSplit(text, idx, start);
+      return safe > start ? safe : idx;
     }
 
     bytes += cpBytes;
     idx += charStep;
   }
 
-  return idx;
+  return avoidGraphemeSplit(text, idx, start);
 }
 
 interface FenceState {
@@ -500,7 +613,16 @@ function splitIntoEqualParts(text: string, targetParts: number): RawSlice[] {
     { token: '. ', reason: 'sentence' },
     { token: '? ', reason: 'sentence' },
     { token: '! ', reason: 'sentence' },
+    { token: '؟ ', reason: 'sentence' },
+    { token: '؟', reason: 'sentence' },
+    { token: '। ', reason: 'sentence' },
+    { token: '॥', reason: 'sentence' },
+    { token: '।', reason: 'sentence' },
+    { token: '。', reason: 'sentence' },
+    { token: '？', reason: 'sentence' },
+    { token: '！', reason: 'sentence' },
     { token: '\n', reason: 'line' },
+    { token: '\u3000', reason: 'word' },
     { token: ' ', reason: 'word' },
   ];
 
@@ -515,7 +637,7 @@ function splitIntoEqualParts(text: string, targetParts: number): RawSlice[] {
     );
 
     if (searchEnd <= searchStart) {
-      const cut = avoidSurrogateSplit(text, cursor + Math.max(1, idealStep), cursor);
+      const cut = avoidGraphemeSplit(text, cursor + Math.max(1, idealStep), cursor);
       parts.push({ slice: text.slice(cursor, cut), reason: 'equal' });
       cursor = cut;
       continue;
@@ -545,7 +667,7 @@ function splitIntoEqualParts(text: string, targetParts: number): RawSlice[] {
     }
 
     if (bestPos === -1) {
-      bestPos = avoidSurrogateSplit(text, cursor + idealStep, cursor);
+      bestPos = avoidGraphemeSplit(text, cursor + idealStep, cursor);
       bestReason = 'equal';
     }
 
@@ -591,10 +713,20 @@ function getBoundaryRules(mode: SplitMode): BoundaryRule[] {
         { token: '. ', reason: 'sentence' },
         { token: '? ', reason: 'sentence' },
         { token: '! ', reason: 'sentence' },
+        { token: '؟\n', reason: 'sentence' },
+        { token: '؟ ', reason: 'sentence' },
+        { token: '؟', reason: 'sentence' },
+        { token: '؛ ', reason: 'sentence' },
+        { token: '।\n', reason: 'sentence' },
+        { token: '। ', reason: 'sentence' },
+        { token: '॥', reason: 'sentence' },
+        { token: '।', reason: 'sentence' },
         { token: '。', reason: 'sentence' },
         { token: '？', reason: 'sentence' },
         { token: '！', reason: 'sentence' },
+        { token: '；', reason: 'sentence' },
         { token: '\n', reason: 'line' },
+        { token: '\u3000', reason: 'word' },
         { token: ' ', reason: 'word' },
       ];
     case 'code':
@@ -630,7 +762,16 @@ function getBoundaryRules(mode: SplitMode): BoundaryRule[] {
         { token: '. ', reason: 'sentence' },
         { token: '? ', reason: 'sentence' },
         { token: '! ', reason: 'sentence' },
+        { token: '؟ ', reason: 'sentence' },
+        { token: '؟', reason: 'sentence' },
+        { token: '। ', reason: 'sentence' },
+        { token: '॥', reason: 'sentence' },
+        { token: '।', reason: 'sentence' },
+        { token: '。', reason: 'sentence' },
+        { token: '？', reason: 'sentence' },
+        { token: '！', reason: 'sentence' },
         { token: '\n', reason: 'line' },
+        { token: '\u3000', reason: 'word' },
         { token: ' ', reason: 'word' },
       ];
     case 'all':
@@ -645,8 +786,15 @@ function getBoundaryRules(mode: SplitMode): BoundaryRule[] {
         { token: '. ', reason: 'sentence' },
         { token: '? ', reason: 'sentence' },
         { token: '! ', reason: 'sentence' },
+        { token: '؟ ', reason: 'sentence' },
+        { token: '। ', reason: 'sentence' },
+        { token: '॥', reason: 'sentence' },
+        { token: '।', reason: 'sentence' },
         { token: '。', reason: 'sentence' },
+        { token: '？', reason: 'sentence' },
+        { token: '！', reason: 'sentence' },
         { token: '\n', reason: 'line' },
+        { token: '\u3000', reason: 'word' },
         { token: ' ', reason: 'word' },
       ];
   }
@@ -654,7 +802,24 @@ function getBoundaryRules(mode: SplitMode): BoundaryRule[] {
 
 function getOverlapTail(prevSlice: string, targetChars: number): string {
   if (!prevSlice || targetChars <= 0) return '';
-  const startRaw = Math.max(0, prevSlice.length - targetChars);
+  let startRaw = Math.max(0, prevSlice.length - targetChars);
+
+  // Never start an overlap slice inside a surrogate pair or combining-mark cluster
+  if (startRaw > 0) {
+    let guard = 0;
+    while (startRaw < prevSlice.length && guard < 16) {
+      const code = prevSlice.charCodeAt(startRaw);
+      const isLowSurrogate = code >= 0xdc00 && code <= 0xdfff;
+      const isCombining = COMBINING_MARK_RE.test(prevSlice.slice(startRaw, startRaw + 2));
+      if (isLowSurrogate || isJoinControlOrVariation(code) || isCombining) {
+        startRaw++;
+        guard++;
+      } else {
+        break;
+      }
+    }
+  }
+
   let tail = prevSlice.slice(startRaw);
 
   // If we sliced into the middle of the previous chunk, snap forward to a clean word/line start

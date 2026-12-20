@@ -36,6 +36,7 @@ import {
   type SplitMode,
 } from './utils/losslessSplitter';
 import { copyToClipboard, downloadTextFile } from './utils/clipboard';
+import { decodeBytesAuto } from './utils/textEncoding';
 import { SegmentCard } from './components/SegmentCard';
 import { GuideAndFaq } from './components/GuideAndFaq';
 import { UpdateModal } from './components/UpdateModal';
@@ -107,15 +108,23 @@ function loadSavedPrefs(): Partial<SavedSplitPrefs> {
 
 function getInitialTheme(): 'light' | 'dark' {
   if (typeof window === 'undefined') return 'light';
-  const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-  if (stored === 'light' || stored === 'dark') return stored;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
 function getInitialFont(): 'mono' | 'sans' {
   if (typeof window === 'undefined') return 'mono';
-  const stored = window.localStorage.getItem(FONT_STORAGE_KEY);
-  return stored === 'sans' || stored === 'mono' ? stored : 'mono';
+  try {
+    const stored = window.localStorage.getItem(FONT_STORAGE_KEY);
+    return stored === 'sans' || stored === 'mono' ? stored : 'mono';
+  } catch {
+    return 'mono';
+  }
 }
 
 export default function App() {
@@ -203,11 +212,14 @@ export default function App() {
   }, [theme, hasExplicitTheme]);
 
   useEffect(() => {
-    if (hasExplicitTheme || typeof window === 'undefined') return;
+    if (hasExplicitTheme || typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (e: MediaQueryListEvent) => setTheme(e.matches ? 'dark' : 'light');
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
   }, [hasExplicitTheme]);
 
   useEffect(() => {
@@ -472,14 +484,20 @@ export default function App() {
       }
       const reader = new FileReader();
       reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        applyNewSourceImmediate(result, file.name);
+        const buffer = reader.result;
+        const decoded =
+          buffer instanceof ArrayBuffer
+            ? decodeBytesAuto(new Uint8Array(buffer)).text
+            : typeof buffer === 'string'
+            ? buffer
+            : '';
+        applyNewSourceImmediate(decoded, file.name);
         setLiveAnnouncement(`Loaded ${file.name}.`);
       };
       reader.onerror = () => {
         setUploadError('Unable to read file. Try pasting text instead.');
       };
-      reader.readAsText(file);
+      reader.readAsArrayBuffer(file);
     },
     [applyNewSourceImmediate]
   );
@@ -555,7 +573,13 @@ export default function App() {
     if (splitResult.chunks.length === 0) return;
     const cleanSource = sourceFileName.trim();
     const dotIdx = cleanSource.lastIndexOf('.');
-    const base = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkstudio';
+    const rawBase = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkstudio';
+    const base =
+      rawBase
+        .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^[.-]+|[.-]+$/g, '') || 'chunkstudio';
     const bundle = splitResult.chunks
       .map((chunk) => `===== ${chunk.splitLabel} =====\n${chunk.formattedContent}`)
       .join('\n\n');
@@ -825,6 +849,7 @@ export default function App() {
               <div className="relative">
                 <textarea
                   id="source-textarea"
+                  dir="auto"
                   value={sourceText}
                   onChange={(e) => {
                     setSourceText(e.target.value);

@@ -1,74 +1,83 @@
-# ChunkStudio Desktop Builds (Rust + Tauri v2)
+# ChunkStudio Native Builds (Windows, macOS, Linux, Arch, Android, iOS)
 
-ChunkStudio ships as a lightweight native desktop application powered by **Rust + Tauri v2** for **Windows 11** and **Arch Linux** (plus universal Linux AppImage, DEB, and RPM).
+ChunkStudio builds natively for **6 platforms** via **Rust + Tauri v2** entirely inside GitHub Actions—no Mac, iPhone, or Android Studio required locally.
 
-## Automatic GitHub Actions Builds
+## Platforms Built Automatically
 
-Push this project to GitHub. The workflow in `.github/workflows/release-desktop.yml` automatically builds:
+| Platform | Outputs | Runner |
+| --- | --- | --- |
+| **Windows 11 (x64)** | `*-setup.exe` (NSIS), `*.msi`, `.sig` | `windows-latest` |
+| **macOS Universal (M-series + Intel)** | `*.dmg`, `*.app.tar.gz`, `.sig` | `macos-latest` |
+| **Arch Linux (x86_64)** | `*.pkg.tar.zst` (real `makepkg`) | `archlinux:latest` |
+| **Universal Linux (x64)** | `.AppImage`, `.deb`, `.rpm`, `.sig` | `ubuntu-22.04` |
+| **Android** | `*_android-universal.apk`, `*.aab` | `ubuntu-latest` |
+| **iOS (iPhone / iPad)** | `*.ipa` (signed with Apple secrets or unsigned for sideloading) | `macos-latest` |
 
-- **Windows 11 (x64)**: `ChunkStudio_<ver>_x64-setup.exe` (NSIS) and `.msi`
-- **Arch Linux (x86_64)**: native `chunkstudio-<ver>-1-x86_64.pkg.tar.zst` built inside `archlinux:latest` via `makepkg`
-- **Universal Linux**: `.AppImage`, `.deb`, and `.rpm`
-- **Checksums**: `SHA256SUMS.txt` for every file
+Every release also publishes **`SHA256SUMS.txt`** (verified automatically by the desktop in-app updater before launching any installer) and **`latest.json`** when Tauri signing keys are configured.
 
-### How to trigger a release
-1. **Push to `main`**: Builds all three targets and saves installers under **Actions → Artifacts**.
-2. **Push a version tag** (creates a full **GitHub Release** with attached installers):
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
-3. **Manual run**: Open **GitHub → Actions → Build & Release Desktop → Run workflow**.
+## Triggering a Release
 
-## Installing
+1. **Push to `main`** or **push a tag** (`git tag v1.2.0 && git push origin v1.2.0`).
+2. Or open **GitHub → Actions → Build & Release → Run workflow**.
+3. Make sure your repository is **public** if you want the in-app **Updates** button to detect and download releases without authentication.
 
-### Arch Linux
-Install the downloaded native package with `pacman`:
+## One-Time Signing Key Setup (Keep Private Keys Off GitHub Source)
+
+Never commit private keys into the repository. Run the included helper script locally once:
+
+- **Linux / macOS / WSL**:
+  ```bash
+  chmod +x scripts/generate-signing-keys.sh
+  ./scripts/generate-signing-keys.sh
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  .\scripts\generate-signing-keys.ps1
+  ```
+
+This generates keys outside the repo (`~/.tauri/` and `~/.android-keys/`) and prints the exact secrets to add under **GitHub → Settings → Secrets and variables → Actions**:
+
+### Desktop In-Place Auto-Update (Windows, macOS, Linux AppImage)
+- `TAURI_SIGNING_PRIVATE_KEY` → contents of `~/.tauri/chunkstudio.key`
+- `TAURI_UPDATER_PUBKEY` → contents of `~/.tauri/chunkstudio.key.pub`
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` → chosen password (optional if blank)
+
+### Android Release Signing (Optional — falls back to ephemeral CI key)
+- `ANDROID_KEYSTORE_BASE64` → contents of `~/.android-keys/chunkstudio-release.jks.base64.txt`
+- `ANDROID_KEYSTORE_PASSWORD` → keystore password
+- `ANDROID_KEY_ALIAS` → `chunkstudio`
+- `ANDROID_KEY_PASSWORD` → key password
+
+> Tip: Add a permanent Android keystore once so future `.apk` updates install cleanly over older versions without uninstalling first.
+
+### Apple macOS Notarization & iOS Signing (Optional)
+- **macOS**: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
+- **iOS**: `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD`, `IOS_PROVISIONING_PROFILE_BASE64`, `APPLE_TEAM_ID`
+
+Without Apple secrets, macOS still outputs a working universal `.dmg` (ad-hoc signed—use **Right-click → Open** on first launch), and iOS outputs `*-ios-unsigned.ipa` ready to sideload via **AltStore** or **Sideloadly**.
+
+## Installing & Verifying
+
+### Verify download checksum manually (optional)
 ```bash
-sudo pacman -U chunkstudio-*.pkg.tar.zst
+# Linux / macOS
+sha256sum -c SHA256SUMS.txt --ignore-missing
+# Windows PowerShell
+Get-FileHash .\ChunkStudio_* -Algorithm SHA256
 ```
 
-Or build and install directly from source on Arch Linux:
-```bash
-sudo pacman -S --needed base-devel webkit2gtk-4.1 gtk3 librsvg libappindicator-gtk3 libsoup3 openssl patchelf nodejs npm rust
-cd packaging/arch
-makepkg -si
-```
-
-Or run the portable AppImage directly:
-```bash
-chmod +x ChunkStudio_*.AppImage
-./ChunkStudio_*.AppImage
-```
-
-### Windows 11
-1. Download `ChunkStudio_<ver>_x64-setup.exe` (recommended) or `ChunkStudio_<ver>_x64_en-US.msi` from the GitHub Release or Actions artifact.
-2. Run the installer. Windows 11 includes Microsoft Edge WebView2 by default, so startup is instant and no separate runtime is required.
-
-> Note: Unsigned installers may show a Windows SmartScreen prompt on first run—click **More info → Run anyway** (or add code-signing secrets to the workflow for signed releases).
-
-## Automatic In-Place Updates (Public / Private Keys)
-
-Never commit a private signing key to GitHub. Generate your keypair privately once:
-
-```bash
-npx --yes @tauri-apps/cli@^2 signer generate -w ~/.tauri/chunkstudio.key
-```
-
-This creates two files on your computer:
-- `~/.tauri/chunkstudio.key` — **private key** (keep secret)
-- `~/.tauri/chunkstudio.key.pub` — **public key**
-
-Add them under **GitHub Repository → Settings → Secrets and variables → Actions**:
-1. `TAURI_SIGNING_PRIVATE_KEY` → full contents of `~/.tauri/chunkstudio.key`
-2. `TAURI_UPDATER_PUBKEY` → full contents of `~/.tauri/chunkstudio.key.pub`
-3. `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` → password you chose during generation (optional if blank)
-
-Once added, every GitHub Actions release automatically signs Windows 11 and Linux AppImage builds, attaches `.sig` files, and generates `latest.json` so the in-app update icon installs upgrades directly in place.
+### Install by OS
+- **Windows 11**: Run `*-setup.exe` (or `.msi`).
+- **macOS**: Open `*.dmg` and drag **ChunkStudio** to Applications. First launch of an ad-hoc build: **Right-click → Open** (or `xattr -cr /Applications/ChunkStudio.app`).
+- **Arch Linux**: `sudo pacman -U chunkstudio-*.pkg.tar.zst`
+- **Debian / Ubuntu**: `sudo dpkg -i ChunkStudio_*.deb`
+- **Fedora / RHEL**: `sudo rpm -i ChunkStudio-*.rpm`
+- **Android**: Download and open `ChunkStudio_*_android-universal.apk`.
+- **iOS**: Install signed `.ipa`, or sideload `*-ios-unsigned.ipa` using AltStore or Sideloadly.
 
 ## Local Development (Optional)
 ```bash
 npm install
-npm run tauri:dev     # Launch native desktop window in dev mode
-npm run tauri:build   # Build native release installer for your current OS
+npm run tauri:dev
+npm run tauri:build
 ```

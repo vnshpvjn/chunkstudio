@@ -1,4 +1,4 @@
-name: Build & Release Desktop (Windows 11 + Arch Linux)
+name: Build & Release (Windows, macOS, Linux, Arch, Android, iOS)
 
 on:
   push:
@@ -13,11 +13,12 @@ on:
       - 'vite.config.ts'
       - 'src-tauri/**'
       - 'packaging/**'
+      - 'scripts/**'
       - '.github/workflows/release-desktop.yml'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional version override (e.g. 1.0.1)'
+        description: 'Optional version override (e.g. 1.1.1)'
         required: false
         type: string
 
@@ -25,7 +26,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -57,7 +58,6 @@ jobs:
           }
           echo "value=$raw" >> $env:GITHUB_OUTPUT
 
-          # Sync version across Tauri config & Cargo.toml when overridden/tagged
           $conf = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
           $conf.version = $raw
           $conf | ConvertTo-Json -Depth 10 | Set-Content src-tauri/tauri.conf.json
@@ -248,7 +248,8 @@ jobs:
           cp src-tauri/target/release/bundle/rpm/*.rpm dist-linux/
           cp src-tauri/target/release/bundle/appimage/*.sig dist-linux/ 2>/dev/null || true
           cp src-tauri/target/release/bundle/appimage/*.tar.gz dist-linux/ 2>/dev/null || true
-          (cd dist-linux && sha256sum * > SHA256SUMS-linux.txt)
+          (cd dist-linux && sha256sum * > /tmp/SHA256SUMS-linux.txt)
+          mv /tmp/SHA256SUMS-linux.txt dist-linux/SHA256SUMS-linux.txt
           cat dist-linux/SHA256SUMS-linux.txt
 
       - name: Upload Linux artifacts
@@ -324,7 +325,8 @@ jobs:
         run: |
           mkdir -p dist-arch
           cp packaging/arch/*.pkg.tar.zst dist-arch/
-          (cd dist-arch && sha256sum * > SHA256SUMS-arch.txt)
+          (cd dist-arch && sha256sum * > /tmp/SHA256SUMS-arch.txt)
+          mv /tmp/SHA256SUMS-arch.txt dist-arch/SHA256SUMS-arch.txt
           cat dist-arch/SHA256SUMS-arch.txt
 
       - name: Upload Arch Linux artifact
@@ -335,13 +337,412 @@ jobs:
           if-no-files-found: error
 
   # ──────────────────────────────────────────────────────────────────────────
-  # 4. Publish GitHub Release (tags, main pushes, and manual runs)
+  # 4. Native macOS Universal (.dmg + .app.tar.gz updater bundle)
+  # ──────────────────────────────────────────────────────────────────────────
+  build-macos:
+    name: macOS Universal (Apple Silicon + Intel .dmg)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          RAW="$INPUT_VERSION"
+          if [ -z "$RAW" ] && [ "$REF_TYPE" = "tag" ]; then
+            RAW="${REF_NAME#v}"
+          fi
+          if [ -z "$RAW" ]; then
+            RAW="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+            c.version = process.argv[1];
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+          " "$RAW"
+          sed -i '' "s/^version = \".*\"/version = \"$RAW\"/" src-tauri/Cargo.toml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable (universal macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install web dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Generate native macOS icon (.icns)
+        run: |
+          npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon.png
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+            if (!c.bundle.icon.includes('icons/icon.icns')) {
+              c.bundle.icon.push('icons/icon.icns');
+            }
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+          "
+
+      - name: Configure updater if signing secrets are present
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -n "$TAURI_UPDATER_PUBKEY" ]; then
+            node -e "
+              const fs = require('fs');
+              const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+              c.bundle.createUpdaterArtifacts = true;
+              c.plugins = Object.assign({}, c.plugins, {
+                updater: {
+                  pubkey: process.env.TAURI_UPDATER_PUBKEY.trim(),
+                  endpoints: ['https://github.com/' + process.env.GH_REPO + '/releases/latest/download/latest.json']
+                }
+              });
+              fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+            "
+          fi
+
+      - name: Build Tauri macOS Universal DMG
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npx --yes @tauri-apps/cli@^2 build --target universal-apple-darwin --bundles dmg,app
+
+      - name: Stage macOS artifacts and checksums
+        run: |
+          mkdir -p dist-macos
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist-macos/
+          cp src-tauri/target/universal-apple-darwin/release/bundle/macos/*.tar.gz dist-macos/ 2>/dev/null || true
+          cp src-tauri/target/universal-apple-darwin/release/bundle/macos/*.sig dist-macos/ 2>/dev/null || true
+          (cd dist-macos && shasum -a 256 * > "$RUNNER_TEMP/SHA256SUMS-macos.txt")
+          mv "$RUNNER_TEMP/SHA256SUMS-macos.txt" dist-macos/SHA256SUMS-macos.txt
+          cat dist-macos/SHA256SUMS-macos.txt
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkstudio-macos-universal
+          path: dist-macos/*
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 5. Native Android Package (.apk + .aab)
+  # ──────────────────────────────────────────────────────────────────────────
+  build-android:
+    name: Android (Universal .apk & .aab)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          RAW="$INPUT_VERSION"
+          if [ -z "$RAW" ] && [ "$REF_TYPE" = "tag" ]; then
+            RAW="${REF_NAME#v}"
+          fi
+          if [ -z "$RAW" ]; then
+            RAW="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          echo "value=$RAW" >> "$GITHUB_OUTPUT"
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+            c.version = process.argv[1];
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+          " "$RAW"
+          sed -i "s/^version = \".*\"/version = \"$RAW\"/" src-tauri/Cargo.toml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 27
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Install web dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Initialize Tauri Android project and icons
+        run: |
+          npx --yes @tauri-apps/cli@^2 android init --ci
+          npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon.png
+
+      - name: Configure Android signing keystore (secret or ephemeral fallback)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_PATH="$GITHUB_WORKSPACE/src-tauri/gen/android/release.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+            KS_ALIAS="${ANDROID_KEY_ALIAS:-chunkstudio}"
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+            echo "Using repository Android release keystore."
+          else
+            KS_ALIAS="chunkstudio-ci"
+            KS_PASS="$(openssl rand -hex 12)"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -alias "$KS_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=ChunkStudio, O=ChunkStudio, C=US"
+            echo "No ANDROID_KEYSTORE_BASE64 secret set; generated ephemeral CI signing key."
+          fi
+          cat > "$GITHUB_WORKSPACE/src-tauri/gen/android/keystore.properties" <<EOF
+          password=$KS_PASS
+          keyAlias=$KS_ALIAS
+          keyPassword=$KEY_PASS
+          storeFile=$KS_PATH
+          EOF
+          node -e "
+            const fs = require('fs');
+            const gradlePath = 'src-tauri/gen/android/app/build.gradle.kts';
+            if (!fs.existsSync(gradlePath)) {
+              console.log('No build.gradle.kts found; skipping signing patch.');
+              process.exit(0);
+            }
+            let gradle = fs.readFileSync(gradlePath, 'utf8');
+            if (!gradle.includes('keystore.properties')) {
+              const imports = [
+                'import java.util.Properties',
+                'import java.io.FileInputStream',
+                '',
+              ].join('\n');
+              gradle = imports + gradle;
+              const signingBlock = [
+                '    val csKeystoreFile = rootProject.file(\"keystore.properties\")',
+                '    val csKeystoreProps = Properties()',
+                '    if (csKeystoreFile.exists()) { csKeystoreProps.load(FileInputStream(csKeystoreFile)) }',
+                '    signingConfigs {',
+                '        create(\"release\") {',
+                '            if (csKeystoreFile.exists()) {',
+                '                keyAlias = csKeystoreProps.getProperty(\"keyAlias\")',
+                '                keyPassword = csKeystoreProps.getProperty(\"keyPassword\") ?: csKeystoreProps.getProperty(\"password\")',
+                '                storeFile = file(csKeystoreProps.getProperty(\"storeFile\"))',
+                '                storePassword = csKeystoreProps.getProperty(\"password\")',
+                '            }',
+                '        }',
+                '    }',
+              ].join('\n');
+              gradle = gradle.replace(/android\s*\{/, (m) => m + '\n' + signingBlock);
+              gradle = gradle.replace(/getByName\(\"release\"\)\s*\{/, (m) => m + '\n            if (rootProject.file(\"keystore.properties\").exists()) { signingConfig = signingConfigs.getByName(\"release\") }');
+              fs.writeFileSync(gradlePath, gradle);
+              console.log('Patched build.gradle.kts with keystore.properties signing config.');
+            }
+          "
+
+      - name: Build Android APK & AAB
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+        run: npx --yes @tauri-apps/cli@^2 android build --ci
+
+      - name: Stage Android artifacts and checksums
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.value }}
+        run: |
+          mkdir -p dist-android
+          find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} dist-android/ \;
+          find src-tauri/gen/android/app/build/outputs/bundle -name "*.aab" -exec cp {} dist-android/ \;
+          if [ -z "$(ls -A dist-android)" ]; then
+            echo "No Android artifacts found." >&2
+            exit 1
+          fi
+          for f in dist-android/*release*.apk; do
+            if [ -f "$f" ]; then
+              cp "$f" "dist-android/ChunkStudio_${APP_VERSION}_android-universal.apk"
+              break
+            fi
+          done
+          (cd dist-android && sha256sum * > /tmp/SHA256SUMS-android.txt)
+          mv /tmp/SHA256SUMS-android.txt dist-android/SHA256SUMS-android.txt
+          cat dist-android/SHA256SUMS-android.txt
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkstudio-android
+          path: dist-android/*
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 6. Native iOS Package (.ipa — signed if Apple secrets exist, else unsigned)
+  # ──────────────────────────────────────────────────────────────────────────
+  build-ios:
+    name: iOS (iPhone / iPad .ipa)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          RAW="$INPUT_VERSION"
+          if [ -z "$RAW" ] && [ "$REF_TYPE" = "tag" ]; then
+            RAW="${REF_NAME#v}"
+          fi
+          if [ -z "$RAW" ]; then
+            RAW="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          echo "value=$RAW" >> "$GITHUB_OUTPUT"
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+            c.version = process.argv[1];
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+          " "$RAW"
+          sed -i '' "s/^version = \".*\"/version = \"$RAW\"/" src-tauri/Cargo.toml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable (iOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Install web dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Initialize Tauri iOS project and icons
+        run: |
+          npx --yes @tauri-apps/cli@^2 ios init --ci
+          npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon.png
+
+      - name: Build iOS package (signed if secrets set, else unsigned sideloadable .ipa)
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ steps.ver.outputs.value }}
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          mkdir -p dist-ios
+          if [ -n "$IOS_CERTIFICATE_BASE64" ] && [ -n "$IOS_PROVISIONING_PROFILE_BASE64" ]; then
+            echo "Building signed iOS IPA..."
+            KEYCHAIN_PASS="$(openssl rand -hex 12)"
+            CERT_PATH="$RUNNER_TEMP/ios-cert.p12"
+            PP_PATH="$RUNNER_TEMP/ios.mobileprovision"
+            echo "$IOS_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+            echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PP_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" build.keychain
+            security default-keychain -s build.keychain
+            security unlock-keychain -p "$KEYCHAIN_PASS" build.keychain
+            security import "$CERT_PATH" -k build.keychain -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" build.keychain
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/profile.mobileprovision"
+            npx --yes @tauri-apps/cli@^2 ios build --ci --export-method ad-hoc
+            find src-tauri/gen/apple/build -name "*.ipa" -exec cp {} "dist-ios/ChunkStudio_${APP_VERSION}_ios.ipa" \;
+          else
+            echo "No Apple Developer certificate secrets set; building unsigned sideloadable IPA..."
+            npx --yes @tauri-apps/cli@^2 ios build --ci --build-number 1 --no-sign
+            APP_DIR="$(find src-tauri/gen/apple/build -name "*.app" -type d | head -n 1)"
+            if [ -z "$APP_DIR" ]; then
+              echo "No iOS .app bundle found." >&2
+              exit 1
+            fi
+            STAGE="$RUNNER_TEMP/ipa-stage/Payload"
+            mkdir -p "$STAGE"
+            cp -R "$APP_DIR" "$STAGE/"
+            (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/dist-ios/ChunkStudio_${APP_VERSION}_ios-unsigned.ipa" Payload)
+          fi
+          (cd dist-ios && shasum -a 256 * > "$RUNNER_TEMP/SHA256SUMS-ios.txt")
+          mv "$RUNNER_TEMP/SHA256SUMS-ios.txt" dist-ios/SHA256SUMS-ios.txt
+          cat dist-ios/SHA256SUMS-ios.txt
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkstudio-ios
+          path: dist-ios/*
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 7. Publish GitHub Release (all platforms + SHA256SUMS.txt + latest.json)
   # ──────────────────────────────────────────────────────────────────────────
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-linux, build-arch]
+    needs: [build-windows, build-linux, build-arch, build-macos, build-android, build-ios]
+    if: always() && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-arch.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success' || needs.build-ios.result == 'success')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Resolve release tag
         id: tag
         env:
@@ -351,8 +752,11 @@ jobs:
         run: |
           if [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
-          else
+          elif [ -n "$APP_VERSION" ]; then
             TAG="v${APP_VERSION#v}"
+          else
+            VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+            TAG="v${VER#v}"
           fi
           echo "name=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -392,10 +796,15 @@ jobs:
             if (win) platforms['windows-x86_64'] = win;
             const linux = findSigned([/\.AppImage$/i, /\.AppImage\.tar\.gz$/i]);
             if (linux) platforms['linux-x86_64'] = linux;
+            const mac = findSigned([/\.app\.tar\.gz$/i]);
+            if (mac) {
+              platforms['darwin-aarch64'] = mac;
+              platforms['darwin-x86_64'] = mac;
+            }
             if (Object.keys(platforms).length > 0) {
               const manifest = {
                 version: tag,
-                notes: 'ChunkStudio ' + tag + ' desktop release.',
+                notes: 'ChunkStudio ' + tag + ' multi-platform release.',
                 pub_date: new Date().toISOString(),
                 platforms,
               };
@@ -409,7 +818,8 @@ jobs:
       - name: Combine SHA-256 checksums
         run: |
           rm -f release-assets/SHA256SUMS*.txt
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          (cd release-assets && sha256sum * > /tmp/SHA256SUMS.txt)
+          mv /tmp/SHA256SUMS.txt release-assets/SHA256SUMS.txt
           cat release-assets/SHA256SUMS.txt
 
       - name: Create GitHub Release
@@ -421,24 +831,32 @@ jobs:
           files: release-assets/*
           generate_release_notes: true
           body: |
-            ## ChunkStudio Desktop Release (${{ steps.tag.outputs.name }})
+            ## ChunkStudio Multi-Platform Release (${{ steps.tag.outputs.name }})
 
-            Built with **Rust + Tauri v2** — fast, lightweight, and 100% local.
+            Built with **Rust + Tauri v2** — fast, lightweight, verified via `SHA256SUMS.txt`.
 
             ### Windows 11
-            - **NSIS installer (`*-setup.exe`)** — recommended per-user installer.
-            - **MSI installer (`*.msi`)** — standard Windows installer.
+            - **NSIS (`*-setup.exe`)** — recommended per-user installer.
+            - **MSI (`*.msi`)** — standard Windows installer.
+
+            ### macOS (Apple Silicon + Intel Universal)
+            - **Universal DMG (`*.dmg`)** — drag **ChunkStudio.app** to Applications.
+            - For ad-hoc signed builds, first launch may require **Right-click → Open** (or `xattr -cr /Applications/ChunkStudio.app`).
 
             ### Arch Linux
-            - **Native pacman package (`*.pkg.tar.zst`)**:
-              ```bash
-              sudo pacman -U chunkstudio-*.pkg.tar.zst
-              ```
-            - Or run the portable **AppImage** without installing:
-              ```bash
-              chmod +x ChunkStudio_*.AppImage && ./ChunkStudio_*.AppImage
-              ```
+            ```bash
+            sudo pacman -U chunkstudio-*.pkg.tar.zst
+            ```
 
             ### Other Linux Distributions
+            - AppImage: `chmod +x ChunkStudio_*.AppImage && ./ChunkStudio_*.AppImage`
             - Debian/Ubuntu: `sudo dpkg -i ChunkStudio_*.deb`
             - Fedora/RHEL: `sudo rpm -i ChunkStudio-*.rpm`
+
+            ### Android
+            - Download `ChunkStudio_*_android-universal.apk` and open it to install (allow "Install unknown apps" if prompted).
+            - `.aab` is also attached for Google Play Console uploads.
+
+            ### iOS (iPhone / iPad)
+            - Signed `.ipa` installs directly when Apple signing secrets are configured.
+            - Unsigned `*-ios-unsigned.ipa` can be sideloaded via **AltStore** or **Sideloadly**.

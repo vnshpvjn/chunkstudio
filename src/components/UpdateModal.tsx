@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   APP_VERSION,
+  DEFAULT_GITHUB_REPO,
   compareVersions,
   detectPlatform,
   getSavedGithubRepo,
@@ -55,7 +56,8 @@ interface GithubReleaseResponse {
   assets?: GithubAsset[];
 }
 
-const INSTALLER_RE = /\.(exe|msi|pkg\.tar\.zst|AppImage|deb|rpm)$/i;
+const INSTALLER_RE = /\.(exe|msi|dmg|pkg\.tar\.zst|AppImage|deb|rpm|apk|aab|ipa)$/i;
+const DESKTOP_INSTALLER_RE = /\.(exe|msi|dmg|pkg\.tar\.zst|AppImage|deb|rpm)$/i;
 
 function pickRecommendedAsset(assets: GithubAsset[], platform: string): GithubAsset | null {
   if (!assets.length) return null;
@@ -63,13 +65,35 @@ function pickRecommendedAsset(assets: GithubAsset[], platform: string): GithubAs
   if (platform === 'windows') {
     return match(/-setup\.exe$/i) ?? match(/\.msi$/i) ?? match(/\.exe$/i);
   }
+  if (platform === 'macos') {
+    return match(/universal.*\.dmg$/i) ?? match(/\.dmg$/i);
+  }
   if (platform === 'arch') {
     return match(/\.pkg\.tar\.zst$/i) ?? match(/\.AppImage$/i);
   }
   if (platform === 'linux') {
     return match(/\.AppImage$/i) ?? match(/\.deb$/i) ?? match(/\.rpm$/i);
   }
+  if (platform === 'android') {
+    return match(/universal.*\.apk$/i) ?? match(/\.apk$/i) ?? match(/\.aab$/i);
+  }
+  if (platform === 'ios') {
+    return match(/\.ipa$/i);
+  }
   return null;
+}
+
+function parseSha256Sums(content: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(trimmed);
+    if (m) {
+      map[m[2].trim()] = m[1].toLowerCase();
+    }
+  }
+  return map;
 }
 
 function filterReleaseAssets(assets: GithubAsset[] | undefined): GithubAsset[] {
@@ -107,8 +131,11 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
+  const [checksums, setChecksums] = useState<Record<string, string>>({});
+  const checkGenRef = useRef(0);
 
   const isDesktop = isTauriDesktop();
+  const canDirectInstall = isDesktop && platform !== 'android' && platform !== 'ios';
 
   const fetchLatestGithubRelease = async (targetRepo: string) => {
     const headers = { Accept: 'application/vnd.github+json' };
@@ -153,6 +180,9 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
   };
 
   const checkForUpdates = useCallback(async (targetRepo: string) => {
+    const gen = ++checkGenRef.current;
+    const isStale = () => checkGenRef.current !== gen;
+
     setStatus('checking');
     setStatusNote('');
     setErrorMessage('');
@@ -162,6 +192,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
     setReleaseNotes('');
     setReleaseUrl('');
     setAssets([]);
+    setChecksums({});
     setCopiedCmd(false);
     setShowAllFiles(false);
 
@@ -171,6 +202,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
     if (isTauriDesktop() && window.__TAURI_INTERNALS__) {
       try {
         const info = await window.__TAURI_INTERNALS__.invoke<RuntimeInfo>('get_runtime_info');
+        if (isStale()) return;
         if (info?.version) {
           activeVersion = info.version;
           setCurrentVersion(info.version);
@@ -181,6 +213,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
       } catch {
         try {
           const v = await window.__TAURI_INTERNALS__.invoke<string>('get_app_version');
+          if (isStale()) return;
           if (v) {
             activeVersion = v;
             setCurrentVersion(v);
@@ -190,37 +223,64 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
         }
       }
 
-      // 1. Try native signed in-place updater first when configured
-      try {
-        const native =
-          await window.__TAURI_INTERNALS__.invoke<NativeUpdateCheck>('check_native_update');
-        if (native.configured && !native.error) {
-          if (native.available && native.version) {
-            setNativeUpdaterReady(true);
-            setLatestVersion(native.version.replace(/^v/i, ''));
-            setReleaseNotes(native.body ?? '');
-            setReleaseUrl(`https://github.com/${targetRepo}/releases/latest`);
-            setStatus('available');
+      // 1. Try native signed in-place updater only when checking the compiled-in default repo
+      if (targetRepo.toLowerCase() === DEFAULT_GITHUB_REPO.toLowerCase()) {
+        try {
+          const native =
+            await window.__TAURI_INTERNALS__.invoke<NativeUpdateCheck>('check_native_update');
+          if (isStale()) return;
+          if (native.configured && !native.error) {
+            if (native.available && native.version) {
+              setNativeUpdaterReady(true);
+              setLatestVersion(native.version.replace(/^v/i, ''));
+              setReleaseNotes(native.body ?? '');
+              setReleaseUrl(`https://github.com/${targetRepo}/releases/latest`);
+              setStatus('available');
+              return;
+            }
+            setStatus('uptodate');
             return;
           }
-          setStatus('uptodate');
-          return;
+        } catch {
+          // Fall through cleanly to direct GitHub Releases check
         }
-      } catch {
-        // Fall through cleanly to direct GitHub Releases check
       }
     }
 
     // 2. Direct GitHub Releases check (latest -> pre-release fallback -> clear error)
     try {
       const data = await fetchLatestGithubRelease(targetRepo);
+      if (isStale()) return;
+
       const latest = data.tag_name?.replace(/^v/i, '') ?? '';
       const list = filterReleaseAssets(data.assets);
+      let nextChecksums: Record<string, string> = {};
+
+      // Fetch SHA256SUMS.txt before exposing Install so immediate clicks always verify checksums
+      const sumsAsset = (data.assets ?? []).find((a) => a.name === 'SHA256SUMS.txt');
+      if (sumsAsset) {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 3000);
+        try {
+          const res = await fetch(sumsAsset.browser_download_url, { signal: controller.signal });
+          if (res.ok) {
+            const txt = await res.text();
+            if (txt) nextChecksums = parseSha256Sums(txt);
+          }
+        } catch {
+          // Non-blocking: checksum check stays optional if offline/CORS/timeout blocks raw file
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
+      if (isStale()) return;
+
       setLatestVersion(latest);
       setIsPrerelease(Boolean(data.prerelease));
       setReleaseUrl(data.html_url || `https://github.com/${targetRepo}/releases`);
       setReleaseNotes((data.body ?? '').trim());
       setAssets(list);
+      setChecksums(nextChecksums);
 
       if (latest && compareVersions(activeVersion, latest) > 0) {
         setStatus('available');
@@ -228,6 +288,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
         setStatus('uptodate');
       }
     } catch (err) {
+      if (isStale()) return;
       setReleaseUrl(`https://github.com/${targetRepo}/releases`);
       setStatus('error');
       setErrorMessage(
@@ -276,6 +337,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
         {
           url: asset.browser_download_url,
           fileName: asset.name,
+          expectedSha256: checksums[asset.name] ?? null,
         }
       );
       if (result === 'INSTALLED_RESTART') {
@@ -420,7 +482,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                 </button>
               ) : (
                 <div className="space-y-2.5">
-                  {recommended && isDesktop ? (
+                  {recommended && canDirectInstall ? (
                     <button
                       type="button"
                       onClick={() => void handleDirectInstallAsset(recommended)}
@@ -531,7 +593,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                             <span className="tabular-nums text-neutral-500 dark:text-neutral-400">
                               {formatBytes(asset.size)}
                             </span>
-                            {isDesktop && (
+                            {canDirectInstall && DESKTOP_INSTALLER_RE.test(asset.name) && (
                               <button
                                 type="button"
                                 onClick={() => void handleDirectInstallAsset(asset)}
@@ -546,9 +608,15 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                     </ul>
                   )}
 
-                  {isDesktop && recommended && (
+                  {canDirectInstall && recommended && (
                     <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                      Downloads directly from GitHub and launches the native installer automatically.
+                      Downloads directly from GitHub, verifies SHA-256 when available, and launches the native installer.
+                    </p>
+                  )}
+
+                  {platform === 'ios' && recommended && (
+                    <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      Install unsigned .ipa files via AltStore or Sideloadly (or signed builds via Apple provisioning).
                     </p>
                   )}
                 </div>

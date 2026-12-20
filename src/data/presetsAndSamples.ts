@@ -223,6 +223,11 @@ export const FAQ_ITEMS: FaqItem[] = [
       'No. Markers are always literal plain text, safe for symbols like ---, ***, or [SCENE]. Choose whether the marker ends each part or starts the next.',
   },
   {
+    question: 'Which languages, scripts, and encodings are supported?',
+    answer:
+      'All five writing system categories—plus hybrid Japanese—are supported losslessly: Alphabets (Latin, Cyrillic, Greek), Abjads (Arabic, Hebrew, Persian with RTL and cursive joining), Abugidas (Devanagari, Malayalam, Tamil, Thai with complex shaping), Logographic (Chinese Hanzi), Hybrid (Japanese Kanji + Kana), and Featural Alphabet (Korean Hangul). Uploads are auto-decoded from Unicode (UTF-8, UTF-16), ASCII, Latin-1 / ISO-8859, Windows-1251/1252/1253/1255/1256, Windows-874, ISCII-91, GBK / GB18030, Big5, Shift JIS, EUC-JP, ISO-2022-JP, and EUC-KR without splitting mid-character or mid-cluster.',
+  },
+  {
     question: 'Is anything uploaded to a server?',
     answer:
       'No. All reading, splitting, verification, and copying run locally in your browser.',

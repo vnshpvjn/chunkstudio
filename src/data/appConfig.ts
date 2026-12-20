@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 export const DEFAULT_GITHUB_REPO =
   (import.meta.env?.VITE_GITHUB_REPO as string | undefined)?.trim() || 'chunkstudio/chunkstudio';
 export const GITHUB_REPO_STORAGE_KEY = 'chunkstudio_github_repo';
@@ -58,11 +58,13 @@ export function compareVersions(current: string, latest: string): number {
   return 0;
 }
 
-export type DetectedPlatform = 'windows' | 'arch' | 'linux' | 'macos' | 'other';
+export type DetectedPlatform = 'windows' | 'arch' | 'linux' | 'macos' | 'android' | 'ios' | 'other';
 
 export function detectPlatform(): DetectedPlatform {
   if (typeof navigator === 'undefined') return 'other';
   const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod')) return 'ios';
   if (ua.includes('win')) return 'windows';
   if (ua.includes('arch')) return 'arch';
   if (ua.includes('mac')) return 'macos';

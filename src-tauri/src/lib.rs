@@ -24,6 +24,14 @@ fn detect_os_platform() -> &'static str {
     {
         "macos"
     }
+    #[cfg(target_os = "android")]
+    {
+        "android"
+    }
+    #[cfg(target_os = "ios")]
+    {
+        "ios"
+    }
     #[cfg(target_os = "linux")]
     {
         if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
@@ -42,7 +50,13 @@ fn detect_os_platform() -> &'static str {
         }
         "linux"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
     {
         "other"
     }
@@ -70,6 +84,7 @@ fn restart_app(app: tauri::AppHandle) {
 fn is_allowed_asset_url(url: &str) -> bool {
     url.starts_with("https://github.com/")
         || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://release-assets.githubusercontent.com/")
 }
 
 #[cfg(desktop)]
@@ -86,10 +101,71 @@ fn is_safe_installer_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.ends_with(".exe")
         || lower.ends_with(".msi")
+        || lower.ends_with(".dmg")
         || lower.ends_with(".pkg.tar.zst")
         || lower.ends_with(".appimage")
         || lower.ends_with(".deb")
         || lower.ends_with(".rpm")
+}
+
+#[cfg(desktop)]
+fn is_valid_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(desktop)]
+fn verify_file_sha256(path: &std::path::Path, expected_hex: &str) -> Result<(), String> {
+    use std::process::Command;
+
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if !is_valid_sha256_hex(&expected) {
+        return Err("Invalid SHA-256 checksum format.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let output = Command::new("certutil")
+        .args(["-hashfile"])
+        .arg(path)
+        .arg("SHA256")
+        .output()
+        .map_err(|e| format!("Failed to verify checksum: {e}"))?;
+
+    #[cfg(target_os = "macos")]
+    let output = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Failed to verify checksum: {e}"))?;
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Failed to verify checksum: {e}"))?;
+
+    if !output.status.success() {
+        return Err("Checksum tool failed on downloaded file.".to_string());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    let actual = stdout
+        .lines()
+        .find_map(|line| {
+            let token = line.split_whitespace().next()?.trim();
+            if is_valid_sha256_hex(token) {
+                Some(token.to_string())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "Could not parse SHA-256 checksum output.".to_string())?;
+
+    if actual != expected {
+        let _ = std::fs::remove_file(path);
+        return Err("Checksum verification failed. Deleted corrupted download.".to_string());
+    }
+
+    Ok(())
 }
 
 #[cfg(desktop)]
@@ -98,6 +174,7 @@ async fn download_and_install_asset(
     app: tauri::AppHandle,
     url: String,
     file_name: String,
+    expected_sha256: Option<String>,
 ) -> Result<String, String> {
     if !is_allowed_asset_url(&url) {
         return Err("Only GitHub release download URLs are allowed.".to_string());
@@ -121,20 +198,40 @@ async fn download_and_install_asset(
         let curl_bin = "curl";
 
         let dl_status = Command::new(curl_bin)
-            .args(["-fsSL", "--retry", "2", "--connect-timeout", "15", "-o"])
+            .args([
+                "-fsSL",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "15",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "30",
+                "-o",
+            ])
             .arg(&dest)
             .arg(&url)
             .status()
             .map_err(|e| format!("Failed to run {curl_bin}: {e}"))?;
 
         if !dl_status.success() {
+            let _ = std::fs::remove_file(&dest);
             return Err("Download failed. Check your connection or download from GitHub.".to_string());
         }
 
         let meta = std::fs::metadata(&dest)
             .map_err(|e| format!("Downloaded file is missing: {e}"))?;
         if meta.len() == 0 {
+            let _ = std::fs::remove_file(&dest);
             return Err("Downloaded file is empty.".to_string());
+        }
+
+        if let Some(ref expected) = expected_sha256 {
+            let trimmed = expected.trim();
+            if !trimmed.is_empty() {
+                verify_file_sha256(&dest, trimmed)?;
+            }
         }
 
         let lower = file_name.to_lowercase();
@@ -166,16 +263,20 @@ async fn download_and_install_asset(
                 if let Some(current_appimage) = std::env::var_os("APPIMAGE") {
                     let target = std::path::PathBuf::from(current_appimage);
                     if target.exists() {
-                        let staged = target.with_extension("AppImage.new");
-                        if std::fs::copy(&dest, &staged).is_ok() {
-                            let _ = std::fs::set_permissions(&staged, perms);
-                            if std::fs::rename(&staged, &target).is_ok() {
-                                let _ = std::fs::remove_file(&dest);
-                                let _ = Command::new(&target).spawn();
-                                app.exit(0);
-                                return Ok("Updated AppImage and restarting…".to_string());
+                        if let Some(base_name) = target.file_name() {
+                            let mut staged_name = base_name.to_os_string();
+                            staged_name.push(".new");
+                            let staged = target.with_file_name(staged_name);
+                            if std::fs::copy(&dest, &staged).is_ok() {
+                                let _ = std::fs::set_permissions(&staged, perms);
+                                if std::fs::rename(&staged, &target).is_ok() {
+                                    let _ = std::fs::remove_file(&dest);
+                                    let _ = Command::new(&target).spawn();
+                                    app.exit(0);
+                                    return Ok("Updated AppImage and restarting…".to_string());
+                                }
+                                let _ = std::fs::remove_file(&staged);
                             }
-                            let _ = std::fs::remove_file(&staged);
                         }
                     }
                 }
@@ -228,7 +329,91 @@ async fn download_and_install_asset(
             return Err(format!("File saved to {}.", dest.display()));
         }
 
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            if lower.ends_with(".dmg") {
+                let mnt = dir.join("mnt");
+                let _ = std::fs::remove_dir_all(&mnt);
+                std::fs::create_dir_all(&mnt)
+                    .map_err(|e| format!("Failed to prepare mount point: {e}"))?;
+
+                let attach = Command::new("hdiutil")
+                    .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+                    .arg(&mnt)
+                    .arg(&dest)
+                    .status()
+                    .map_err(|e| format!("Failed to mount DMG: {e}"))?;
+
+                if attach.success() {
+                    let app_src = std::fs::read_dir(&mnt)
+                        .ok()
+                        .and_then(|entries| {
+                            entries.flatten().find(|entry| {
+                                entry
+                                    .file_name()
+                                    .to_string_lossy()
+                                    .to_lowercase()
+                                    .ends_with(".app")
+                            })
+                        })
+                        .map(|entry| entry.path());
+
+                    if let Some(src_app) = app_src {
+                        let dest_app = std::path::PathBuf::from("/Applications/ChunkStudio.app");
+                        let staged_app = std::path::PathBuf::from("/Applications/ChunkStudio.app.new");
+                        let _ = std::fs::remove_dir_all(&staged_app);
+
+                        let copy_ok = Command::new("ditto")
+                            .arg(&src_app)
+                            .arg(&staged_app)
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false);
+
+                        let _ = Command::new("hdiutil")
+                            .args(["detach", "-force"])
+                            .arg(&mnt)
+                            .status();
+
+                        if copy_ok {
+                            let backup_app = std::path::PathBuf::from("/Applications/ChunkStudio.app.bak");
+                            let _ = std::fs::remove_dir_all(&backup_app);
+                            let had_existing = dest_app.exists();
+                            let backed_up = if had_existing {
+                                std::fs::rename(&dest_app, &backup_app).is_ok()
+                            } else {
+                                true
+                            };
+                            if backed_up && std::fs::rename(&staged_app, &dest_app).is_ok() {
+                                let _ = std::fs::remove_dir_all(&backup_app);
+                                let _ = std::fs::remove_file(&dest);
+                                let _ = Command::new("open").arg(&dest_app).spawn();
+                                app.exit(0);
+                                return Ok("Updated ChunkStudio and restarting…".to_string());
+                            }
+                            if had_existing && backup_app.exists() && !dest_app.exists() {
+                                let _ = std::fs::rename(&backup_app, &dest_app);
+                            }
+                            let _ = std::fs::remove_dir_all(&staged_app);
+                        }
+                    } else {
+                        let _ = Command::new("hdiutil")
+                            .args(["detach", "-force"])
+                            .arg(&mnt)
+                            .status();
+                    }
+                }
+
+                // Fallback: open the downloaded DMG in Finder for drag-to-Applications
+                let _ = Command::new("open").arg(&dest).spawn();
+                return Ok("Opened DMG installer. Drag ChunkStudio to Applications.".to_string());
+            }
+
+            let _ = &app;
+            return Ok(format!("Downloaded to {}.", dest.display()));
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             let _ = (&app, &lower);
             Ok(format!("Downloaded to {}.", dest.display()))
