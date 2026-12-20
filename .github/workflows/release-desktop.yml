@@ -97,10 +97,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if ($env:TAURI_UPDATER_PUBKEY) {
+            $pubkey = $env:TAURI_UPDATER_PUBKEY.Trim()
             $conf = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
             $conf.bundle | Add-Member -NotePropertyName createUpdaterArtifacts -NotePropertyValue $true -Force
             $updater = @{
-              pubkey = $env:TAURI_UPDATER_PUBKEY
+              pubkey = $pubkey
               endpoints = @("https://github.com/$($env:GH_REPO)/releases/latest/download/latest.json")
             }
             $conf | Add-Member -NotePropertyName plugins -NotePropertyValue @{ updater = $updater } -Force
@@ -223,7 +224,7 @@ jobs:
               c.bundle.createUpdaterArtifacts = true;
               c.plugins = Object.assign({}, c.plugins, {
                 updater: {
-                  pubkey: process.env.TAURI_UPDATER_PUBKEY,
+                  pubkey: process.env.TAURI_UPDATER_PUBKEY.trim(),
                   endpoints: ['https://github.com/' + process.env.GH_REPO + '/releases/latest/download/latest.json']
                 }
               });
