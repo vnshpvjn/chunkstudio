@@ -160,7 +160,7 @@ async fn download_and_install_asset(
                     .map_err(|e| format!("Failed to read permissions: {e}"))?
                     .permissions();
                 perms.set_mode(0o755);
-                std::fs::set_permissions(&dest, perms)
+                std::fs::set_permissions(&dest, perms.clone())
                     .map_err(|e| format!("Failed to make AppImage executable: {e}"))?;
 
                 if let Some(current_appimage) = std::env::var_os("APPIMAGE") {
@@ -168,7 +168,7 @@ async fn download_and_install_asset(
                     if target.exists() {
                         let staged = target.with_extension("AppImage.new");
                         if std::fs::copy(&dest, &staged).is_ok() {
-                            let _ = std::fs::set_permissions(&staged, perms.clone());
+                            let _ = std::fs::set_permissions(&staged, perms);
                             if std::fs::rename(&staged, &target).is_ok() {
                                 let _ = std::fs::remove_file(&dest);
                                 let _ = Command::new(&target).spawn();
@@ -262,7 +262,6 @@ fn has_updater_config(config: &tauri::Config) -> bool {
 #[cfg(desktop)]
 #[tauri::command]
 async fn check_native_update(app: tauri::AppHandle) -> NativeUpdateCheck {
-    use tauri::Manager;
     use tauri_plugin_updater::UpdaterExt;
 
     if !has_updater_config(app.config()) {
@@ -316,7 +315,6 @@ async fn check_native_update(app: tauri::AppHandle) -> NativeUpdateCheck {
 #[cfg(desktop)]
 #[tauri::command]
 async fn install_native_update(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
     use tauri_plugin_updater::UpdaterExt;
 
     if !has_updater_config(app.config()) {
