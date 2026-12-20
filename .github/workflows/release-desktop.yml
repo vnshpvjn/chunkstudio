@@ -118,6 +118,8 @@ jobs:
   build-linux:
     name: Linux Universal (AppImage, DEB, RPM)
     runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.ver.outputs.value }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -280,14 +282,27 @@ jobs:
           if-no-files-found: error
 
   # ──────────────────────────────────────────────────────────────────────────
-  # 4. Publish GitHub Release on version tags (v*)
+  # 4. Publish GitHub Release (tags, main pushes, and manual runs)
   # ──────────────────────────────────────────────────────────────────────────
   publish-release:
     name: Publish GitHub Release
     needs: [build-windows, build-linux, build-arch]
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          APP_VERSION: ${{ needs.build-linux.outputs.version }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="v${APP_VERSION#v}"
+          fi
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
@@ -303,10 +318,13 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          name: ChunkStudio ${{ steps.tag.outputs.name }}
           files: release-assets/*
           generate_release_notes: true
           body: |
-            ## ChunkStudio Desktop Release (${{ github.ref_name }})
+            ## ChunkStudio Desktop Release (${{ steps.tag.outputs.name }})
 
             Built with **Rust + Tauri v2** — fast, lightweight, and 100% local.
 
