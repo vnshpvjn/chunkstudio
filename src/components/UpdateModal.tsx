@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  RotateCw,
   X,
 } from 'lucide-react';
 import {
@@ -17,6 +18,7 @@ import {
   getSavedGithubRepo,
   isTauriDesktop,
   saveGithubRepo,
+  type DetectedPlatform,
 } from '../data/appConfig';
 import { copyToClipboard } from '../utils/clipboard';
 
@@ -33,6 +35,11 @@ interface NativeUpdateCheck {
   error: string | null;
 }
 
+interface RuntimeInfo {
+  version: string;
+  platform: DetectedPlatform;
+}
+
 interface GithubAsset {
   name: string;
   browser_download_url: string;
@@ -42,9 +49,13 @@ interface GithubAsset {
 interface GithubReleaseResponse {
   tag_name: string;
   html_url: string;
+  draft?: boolean;
+  prerelease?: boolean;
   body?: string;
   assets?: GithubAsset[];
 }
+
+const INSTALLER_RE = /\.(exe|msi|pkg\.tar\.zst|AppImage|deb|rpm)$/i;
 
 function pickRecommendedAsset(assets: GithubAsset[], platform: string): GithubAsset | null {
   if (!assets.length) return null;
@@ -61,6 +72,16 @@ function pickRecommendedAsset(assets: GithubAsset[], platform: string): GithubAs
   return null;
 }
 
+function filterReleaseAssets(assets: GithubAsset[] | undefined): GithubAsset[] {
+  return (assets ?? []).filter(
+    (a) =>
+      INSTALLER_RE.test(a.name) &&
+      !a.name.startsWith('SHA256SUMS') &&
+      !a.name.endsWith('.sig') &&
+      a.name !== 'latest.json'
+  );
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -72,10 +93,13 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
   const [showRepoInput, setShowRepoInput] = useState(false);
 
   const [currentVersion, setCurrentVersion] = useState<string>(APP_VERSION);
+  const [platform, setPlatform] = useState<DetectedPlatform>(detectPlatform);
   const [status, setStatus] = useState<
-    'idle' | 'checking' | 'uptodate' | 'available' | 'installing' | 'error'
+    'idle' | 'checking' | 'uptodate' | 'available' | 'installing' | 'installed' | 'error'
   >('idle');
+  const [statusNote, setStatusNote] = useState<string>('');
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  const [isPrerelease, setIsPrerelease] = useState(false);
   const [releaseNotes, setReleaseNotes] = useState<string>('');
   const [releaseUrl, setReleaseUrl] = useState<string>('');
   const [assets, setAssets] = useState<GithubAsset[]>([]);
@@ -84,92 +108,133 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
 
-  const platform = detectPlatform();
   const isDesktop = isTauriDesktop();
 
-  useEffect(() => {
-    if (!open) return;
-    if (isDesktop && window.__TAURI_INTERNALS__) {
-      window.__TAURI_INTERNALS__
-        .invoke<string>('get_app_version')
-        .then((v) => {
-          if (v) setCurrentVersion(v);
-        })
-        .catch(() => {
-          // Keep static fallback version
-        });
+  const fetchLatestGithubRelease = async (targetRepo: string) => {
+    const headers = { Accept: 'application/vnd.github+json' };
+    const latestRes = await fetch(`https://api.github.com/repos/${targetRepo}/releases/latest`, {
+      headers,
+    });
+
+    if (latestRes.ok) {
+      return (await latestRes.json()) as GithubReleaseResponse;
     }
-  }, [open, isDesktop]);
 
-  const checkForUpdates = useCallback(
-    async (targetRepo: string) => {
-      setStatus('checking');
-      setErrorMessage('');
-      setNativeUpdaterReady(false);
-      setLatestVersion(null);
-      setReleaseNotes('');
-      setAssets([]);
-      setCopiedCmd(false);
-      setShowAllFiles(false);
+    if (latestRes.status === 403) {
+      throw new Error('GitHub rate limit reached. Try again in a minute.');
+    }
 
-      // 1. Try native signed in-place updater first inside the Tauri desktop app
-      if (isTauriDesktop() && window.__TAURI_INTERNALS__) {
+    // Fallback: /releases/latest returns 404 for pre-releases or repos without a "latest" release
+    if (latestRes.status === 404) {
+      const listRes = await fetch(
+        `https://api.github.com/repos/${targetRepo}/releases?per_page=10`,
+        { headers }
+      );
+      if (listRes.ok) {
+        const list = (await listRes.json()) as GithubReleaseResponse[];
+        const firstPublished = list.find((r) => !r.draft);
+        if (firstPublished) return firstPublished;
+      }
+
+      // Diagnose whether repo is private/missing or simply has no releases yet
+      const repoRes = await fetch(`https://api.github.com/repos/${targetRepo}`, { headers });
+      if (repoRes.status === 404) {
+        throw new Error(
+          `Repository ${targetRepo} is private or not found. Make it public or check owner/repo.`
+        );
+      }
+      if (repoRes.ok) {
+        throw new Error(`No releases published yet for ${targetRepo}.`);
+      }
+      throw new Error(`No release found for ${targetRepo}.`);
+    }
+
+    throw new Error(`GitHub returned ${latestRes.status}.`);
+  };
+
+  const checkForUpdates = useCallback(async (targetRepo: string) => {
+    setStatus('checking');
+    setStatusNote('');
+    setErrorMessage('');
+    setNativeUpdaterReady(false);
+    setLatestVersion(null);
+    setIsPrerelease(false);
+    setReleaseNotes('');
+    setReleaseUrl('');
+    setAssets([]);
+    setCopiedCmd(false);
+    setShowAllFiles(false);
+
+    let activeVersion = APP_VERSION;
+
+    // Resolve actual desktop version & OS distro once before querying GitHub
+    if (isTauriDesktop() && window.__TAURI_INTERNALS__) {
+      try {
+        const info = await window.__TAURI_INTERNALS__.invoke<RuntimeInfo>('get_runtime_info');
+        if (info?.version) {
+          activeVersion = info.version;
+          setCurrentVersion(info.version);
+        }
+        if (info?.platform) {
+          setPlatform(info.platform);
+        }
+      } catch {
         try {
-          const native =
-            await window.__TAURI_INTERNALS__.invoke<NativeUpdateCheck>('check_native_update');
-          if (native.configured && !native.error) {
-            if (native.available && native.version) {
-              setNativeUpdaterReady(true);
-              setLatestVersion(native.version.replace(/^v/i, ''));
-              setReleaseNotes(native.body ?? '');
-              setReleaseUrl(`https://github.com/${targetRepo}/releases/latest`);
-              setStatus('available');
-              return;
-            }
-            setStatus('uptodate');
-            return;
+          const v = await window.__TAURI_INTERNALS__.invoke<string>('get_app_version');
+          if (v) {
+            activeVersion = v;
+            setCurrentVersion(v);
           }
         } catch {
-          // Fall through cleanly to direct GitHub Releases check
+          // Keep static fallback version
         }
       }
 
-      // 2. Direct GitHub Releases check (user-triggered only; zero background polling)
+      // 1. Try native signed in-place updater first when configured
       try {
-        const res = await fetch(`https://api.github.com/repos/${targetRepo}/releases/latest`, {
-          headers: { Accept: 'application/vnd.github+json' },
-        });
-        if (!res.ok) {
-          throw new Error(
-            res.status === 404
-              ? `No release found for ${targetRepo}.`
-              : `GitHub returned ${res.status}.`
-          );
-        }
-        const data = (await res.json()) as GithubReleaseResponse;
-        const latest = data.tag_name?.replace(/^v/i, '') ?? '';
-        const list = (data.assets ?? []).filter(
-          (a) => !a.name.startsWith('SHA256SUMS') && !a.name.endsWith('.sig')
-        );
-        setLatestVersion(latest);
-        setReleaseUrl(data.html_url || `https://github.com/${targetRepo}/releases/latest`);
-        setReleaseNotes((data.body ?? '').trim());
-        setAssets(list);
-
-        if (latest && compareVersions(currentVersion, latest) > 0) {
-          setStatus('available');
-        } else {
+        const native =
+          await window.__TAURI_INTERNALS__.invoke<NativeUpdateCheck>('check_native_update');
+        if (native.configured && !native.error) {
+          if (native.available && native.version) {
+            setNativeUpdaterReady(true);
+            setLatestVersion(native.version.replace(/^v/i, ''));
+            setReleaseNotes(native.body ?? '');
+            setReleaseUrl(`https://github.com/${targetRepo}/releases/latest`);
+            setStatus('available');
+            return;
+          }
           setStatus('uptodate');
+          return;
         }
-      } catch (err) {
-        setStatus('error');
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Unable to reach GitHub Releases.'
-        );
+      } catch {
+        // Fall through cleanly to direct GitHub Releases check
       }
-    },
-    [currentVersion]
-  );
+    }
+
+    // 2. Direct GitHub Releases check (latest -> pre-release fallback -> clear error)
+    try {
+      const data = await fetchLatestGithubRelease(targetRepo);
+      const latest = data.tag_name?.replace(/^v/i, '') ?? '';
+      const list = filterReleaseAssets(data.assets);
+      setLatestVersion(latest);
+      setIsPrerelease(Boolean(data.prerelease));
+      setReleaseUrl(data.html_url || `https://github.com/${targetRepo}/releases`);
+      setReleaseNotes((data.body ?? '').trim());
+      setAssets(list);
+
+      if (latest && compareVersions(activeVersion, latest) > 0) {
+        setStatus('available');
+      } else {
+        setStatus('uptodate');
+      }
+    } catch (err) {
+      setReleaseUrl(`https://github.com/${targetRepo}/releases`);
+      setStatus('error');
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to reach GitHub Releases.'
+      );
+    }
+  }, []);
 
   // Trigger check once when the modal opens (zero idle timers)
   useEffect(() => {
@@ -190,12 +255,48 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
   const handleInstallNative = async () => {
     if (!window.__TAURI_INTERNALS__) return;
     setStatus('installing');
+    setStatusNote('Installing signed update and restarting…');
     setErrorMessage('');
     try {
       await window.__TAURI_INTERNALS__.invoke('install_native_update');
     } catch (err) {
       setStatus('error');
       setErrorMessage(err instanceof Error ? err.message : 'Update installation failed.');
+    }
+  };
+
+  const handleDirectInstallAsset = async (asset: GithubAsset) => {
+    if (!window.__TAURI_INTERNALS__) return;
+    setStatus('installing');
+    setStatusNote(`Downloading and installing ${asset.name}…`);
+    setErrorMessage('');
+    try {
+      const result = await window.__TAURI_INTERNALS__.invoke<string>(
+        'download_and_install_asset',
+        {
+          url: asset.browser_download_url,
+          fileName: asset.name,
+        }
+      );
+      if (result === 'INSTALLED_RESTART') {
+        setStatus('installed');
+        setStatusNote(`Installed v${latestVersion ?? ''}. Restart to finish.`);
+      } else {
+        setStatus('installed');
+        setStatusNote(result || 'Installer started.');
+      }
+    } catch (err) {
+      setStatus('error');
+      setErrorMessage(err instanceof Error ? err.message : 'Direct install failed.');
+    }
+  };
+
+  const handleRestartApp = async () => {
+    if (!window.__TAURI_INTERNALS__) return;
+    try {
+      await window.__TAURI_INTERNALS__.invoke('restart_app');
+    } catch {
+      onClose();
     }
   };
 
@@ -265,7 +366,26 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
           {status === 'installing' && (
             <div className="flex items-center gap-2.5 text-neutral-700 dark:text-neutral-200">
               <RefreshCw className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
-              <span>Installing update and restarting…</span>
+              <span>{statusNote || 'Installing update…'}</span>
+            </div>
+          )}
+
+          {status === 'installed' && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2.5 rounded-lg border border-[#C2D0C8] bg-[#EDF2EF] px-3.5 py-2.5 text-[#223B30] dark:border-[#2A3B33] dark:bg-[#141C18] dark:text-[#BBD3C7]">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#37614E] dark:text-[#78B097]" />
+                <span>{statusNote || 'Update installed.'}</span>
+              </div>
+              {isDesktop && (
+                <button
+                  type="button"
+                  onClick={handleRestartApp}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#262626] px-4 text-xs font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E2E2E2]"
+                >
+                  <RotateCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Restart now</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -280,7 +400,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
             <div className="space-y-3">
               <div className="rounded-lg border border-[#C2D0C8] bg-[#EDF2EF] px-3.5 py-2.5 text-[#223B30] dark:border-[#2A3B33] dark:bg-[#141C18] dark:text-[#BBD3C7]">
                 <p className="font-semibold">
-                  Version v{latestVersion} available
+                  Version v{latestVersion} available{isPrerelease ? ' (pre-release)' : ''}
                 </p>
                 {releaseNotes && (
                   <p className="mt-1 line-clamp-3 text-xs opacity-85 whitespace-pre-line">
@@ -300,7 +420,18 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                 </button>
               ) : (
                 <div className="space-y-2.5">
-                  {recommended && (
+                  {recommended && isDesktop ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleDirectInstallAsset(recommended)}
+                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#262626] px-4 text-xs font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E2E2E2]"
+                    >
+                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        Download &amp; install v{latestVersion} ({formatBytes(recommended.size)})
+                      </span>
+                    </button>
+                  ) : recommended ? (
                     <a
                       href={recommended.browser_download_url}
                       target="_blank"
@@ -312,13 +443,17 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                         Download {recommended.name} ({formatBytes(recommended.size)})
                       </span>
                     </a>
+                  ) : (
+                    <div className="rounded-lg border border-[#E2D5C1] bg-[#FAF6F0] px-3 py-2 text-xs text-[#6B4B20] dark:border-[#3D3122] dark:bg-[#1A1510] dark:text-[#D9B88C]">
+                      No installer file is attached to this release yet.
+                    </div>
                   )}
 
-                  {archCmd && (platform === 'arch' || platform === 'linux') && (
+                  {archCmd && platform === 'arch' && !isDesktop && (
                     <div className="rounded-lg border border-[#D8D8D8] bg-[#FBFBFB] p-2.5 dark:border-[#2A2A2A] dark:bg-[#1C1C1C]">
                       <div className="mb-1.5 flex items-center justify-between gap-2">
                         <span className="text-[11.5px] font-medium text-neutral-600 dark:text-neutral-400">
-                          Arch Linux direct upgrade
+                          Arch Linux upgrade command
                         </span>
                         <button
                           type="button"
@@ -383,34 +518,60 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                   {showAllFiles && assets.length > 0 && (
                     <ul className="max-h-40 divide-y divide-[#E3E3E3] overflow-y-auto rounded-lg border border-[#D8D8D8] bg-[#FBFBFB] dark:divide-[#262626] dark:border-[#2A2A2A] dark:bg-[#1C1C1C]">
                       {assets.map((asset) => (
-                        <li key={asset.name}>
+                        <li key={asset.name} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                           <a
                             href={asset.browser_download_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-[#2A2A2A] hover:bg-[#EFEFEF] dark:text-[#D4D4D4] dark:hover:bg-[#252525]"
+                            className="truncate font-mono text-[#2A2A2A] hover:underline dark:text-[#D4D4D4]"
                           >
-                            <span className="truncate font-mono">{asset.name}</span>
-                            <span className="shrink-0 tabular-nums text-neutral-500 dark:text-neutral-400">
+                            {asset.name}
+                          </a>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="tabular-nums text-neutral-500 dark:text-neutral-400">
                               {formatBytes(asset.size)}
                             </span>
-                          </a>
+                            {isDesktop && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDirectInstallAsset(asset)}
+                                className="rounded px-1.5 py-0.5 font-medium text-[#1F1F1F] hover:bg-[#E6E6E6] dark:text-[#E2E2E2] dark:hover:bg-[#2A2A2A]"
+                              >
+                                Install
+                              </button>
+                            )}
+                          </div>
                         </li>
                       ))}
                     </ul>
                   )}
 
-                  <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                    Signed builds install in place automatically; otherwise use the direct installer above.
-                  </p>
+                  {isDesktop && recommended && (
+                    <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      Downloads directly from GitHub and launches the native installer automatically.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
           )}
 
           {status === 'error' && (
-            <div className="rounded-lg border border-[#DEC4C4] bg-[#FAF2F2] px-3.5 py-2.5 text-xs text-[#5C2424] dark:border-[#4A2B2B] dark:bg-[#1F1313] dark:text-[#E6B2B2]">
-              {errorMessage}
+            <div className="space-y-2.5">
+              <div className="rounded-lg border border-[#DEC4C4] bg-[#FAF2F2] px-3.5 py-2.5 text-xs text-[#5C2424] dark:border-[#4A2B2B] dark:bg-[#1F1313] dark:text-[#E6B2B2]">
+                {errorMessage}
+              </div>
+              {releaseUrl && (
+                <a
+                  href={releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-600 hover:text-[#1F1F1F] dark:text-neutral-400 dark:hover:text-[#E2E2E2]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Open GitHub Releases</span>
+                </a>
+              )}
             </div>
           )}
 
