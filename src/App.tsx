@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownToLine,
   Check,
   CheckCircle2,
   ChevronsDownUp,
   ChevronsUpDown,
   CopyCheck,
+  Download,
   FileText,
   Moon,
   RotateCcw,
@@ -36,12 +38,72 @@ import {
 import { copyToClipboard, downloadTextFile } from './utils/clipboard';
 import { SegmentCard } from './components/SegmentCard';
 import { GuideAndFaq } from './components/GuideAndFaq';
+import { UpdateModal } from './components/UpdateModal';
 
 const INITIAL_VISIBLE_SEGMENTS = 30;
 const VISIBLE_INCREMENT = 30;
 const THEME_STORAGE_KEY = 'chunkstudio_theme';
 const FONT_STORAGE_KEY = 'chunkstudio_reading_font';
+const PREFS_STORAGE_KEY = 'chunkstudio_prefs_v1';
 const SUPPORTED_EXTENSIONS = '.txt,.md,.markdown,.py,.ts,.tsx,.js,.jsx,.json,.srt,.vtt,.csv,.log';
+
+interface SavedSplitPrefs {
+  mode: SplitMode;
+  unit: LimitUnit;
+  maxLimit: number;
+  overlapChars: number;
+  breakStrictness: BreakStrictness;
+  includeFileHeader: boolean;
+  includeFileNameInHeader: boolean;
+  splitNamePattern: string;
+  addChatWrapper: boolean;
+  autoRepairFences: boolean;
+}
+
+const VALID_MODES = new Set<string>(SPLIT_MODES.map((m) => m.id));
+
+function loadSavedPrefs(): Partial<SavedSplitPrefs> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<SavedSplitPrefs>;
+    const out: Partial<SavedSplitPrefs> = {};
+    if (typeof parsed.mode === 'string' && VALID_MODES.has(parsed.mode)) {
+      out.mode = parsed.mode as SplitMode;
+    }
+    if (parsed.unit === 'chars' || parsed.unit === 'bytes') {
+      out.unit = parsed.unit;
+    }
+    if (typeof parsed.maxLimit === 'number' && Number.isFinite(parsed.maxLimit)) {
+      out.maxLimit = Math.min(500000, Math.max(100, Math.round(parsed.maxLimit)));
+    }
+    if (typeof parsed.overlapChars === 'number' && Number.isFinite(parsed.overlapChars)) {
+      out.overlapChars = Math.max(0, Math.round(parsed.overlapChars));
+    }
+    if (parsed.breakStrictness === 'natural' || parsed.breakStrictness === 'tight') {
+      out.breakStrictness = parsed.breakStrictness;
+    }
+    if (typeof parsed.includeFileHeader === 'boolean') {
+      out.includeFileHeader = parsed.includeFileHeader;
+    }
+    if (typeof parsed.includeFileNameInHeader === 'boolean') {
+      out.includeFileNameInHeader = parsed.includeFileNameInHeader;
+    }
+    if (typeof parsed.splitNamePattern === 'string') {
+      out.splitNamePattern = parsed.splitNamePattern;
+    }
+    if (typeof parsed.addChatWrapper === 'boolean') {
+      out.addChatWrapper = parsed.addChatWrapper;
+    }
+    if (typeof parsed.autoRepairFences === 'boolean') {
+      out.autoRepairFences = parsed.autoRepairFences;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 function getInitialTheme(): 'light' | 'dark' {
   if (typeof window === 'undefined') return 'light';
@@ -58,19 +120,30 @@ function getInitialFont(): 'mono' | 'sans' {
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
+  const [hasExplicitTheme, setHasExplicitTheme] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+      return stored === 'light' || stored === 'dark';
+    } catch {
+      return false;
+    }
+  });
   const [readingFont, setReadingFont] = useState<'mono' | 'sans'>(getInitialFont);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   // Source text & debounced mirror for low-CPU typing on 250k+ char docs
   const [sourceText, setSourceText] = useState<string>(SAMPLE_TEXT);
   const [debouncedText, setDebouncedText] = useState<string>(SAMPLE_TEXT);
-  const [sourceFileName, setSourceFileName] = useState<string | null>(null);
+  const [sourceFileName, setSourceFileName] = useState<string>('documentation-guide.md');
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
-  // Split configuration
-  const [mode, setMode] = useState<SplitMode>('all');
-  const [unit, setUnit] = useState<LimitUnit>('chars');
-  const [maxLimit, setMaxLimit] = useState<number>(1200);
-  const [limitInput, setLimitInput] = useState<string>('1200');
+  // Split configuration (restored from localStorage if available)
+  const initialPrefs = useMemo(() => loadSavedPrefs(), []);
+  const [mode, setMode] = useState<SplitMode>(initialPrefs.mode ?? 'all');
+  const [unit, setUnit] = useState<LimitUnit>(initialPrefs.unit ?? 'chars');
+  const [maxLimit, setMaxLimit] = useState<number>(initialPrefs.maxLimit ?? 1200);
+  const [limitInput, setLimitInput] = useState<string>(String(initialPrefs.maxLimit ?? 1200));
   const [customDelimiter, setCustomDelimiter] = useState<string>('---');
   const [delimiterPlacement, setDelimiterPlacement] = useState<DelimiterPlacement>('end');
   const [packToLimit, setPackToLimit] = useState<boolean>(false);
@@ -79,10 +152,25 @@ export default function App() {
   const [equalPartsInput, setEqualPartsInput] = useState<string>('3');
   const [linesPerChunk, setLinesPerChunk] = useState<number>(100);
   const [linesInput, setLinesInput] = useState<string>('100');
-  const [overlapChars, setOverlapChars] = useState<number>(0);
-  const [breakStrictness, setBreakStrictness] = useState<BreakStrictness>('natural');
-  const [addChatWrapper, setAddChatWrapper] = useState<boolean>(false);
-  const [autoRepairFences, setAutoRepairFences] = useState<boolean>(false);
+  const [overlapChars, setOverlapChars] = useState<number>(initialPrefs.overlapChars ?? 0);
+  const [breakStrictness, setBreakStrictness] = useState<BreakStrictness>(
+    initialPrefs.breakStrictness ?? 'natural'
+  );
+  const [includeFileHeader, setIncludeFileHeader] = useState<boolean>(
+    initialPrefs.includeFileHeader ?? true
+  );
+  const [includeFileNameInHeader, setIncludeFileNameInHeader] = useState<boolean>(
+    initialPrefs.includeFileNameInHeader ?? true
+  );
+  const [splitNamePattern, setSplitNamePattern] = useState<string>(
+    initialPrefs.splitNamePattern ?? 'Part'
+  );
+  const [addChatWrapper, setAddChatWrapper] = useState<boolean>(
+    initialPrefs.addChatWrapper ?? false
+  );
+  const [autoRepairFences, setAutoRepairFences] = useState<boolean>(
+    initialPrefs.autoRepairFences ?? false
+  );
 
   // Output UI state
   const [copiedIndices, setCopiedIndices] = useState<Set<number>>(() => new Set());
@@ -97,7 +185,7 @@ export default function App() {
   const copyTimerRef = useRef<number | null>(null);
   const isFirstDebounceRef = useRef(true);
 
-  // Sync Tailwind v4 class-based dark mode on <html>
+  // Sync Tailwind v4 class-based dark mode on <html> and respect native OS scheme until toggled
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -105,12 +193,22 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore storage errors in restricted contexts
+    if (hasExplicitTheme) {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
     }
-  }, [theme]);
+  }, [theme, hasExplicitTheme]);
+
+  useEffect(() => {
+    if (hasExplicitTheme || typeof window === 'undefined') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setTheme(e.matches ? 'dark' : 'light');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [hasExplicitTheme]);
 
   useEffect(() => {
     try {
@@ -119,6 +217,37 @@ export default function App() {
       // Ignore storage errors in restricted contexts
     }
   }, [readingFont]);
+
+  useEffect(() => {
+    try {
+      const payload: SavedSplitPrefs = {
+        mode,
+        unit,
+        maxLimit,
+        overlapChars,
+        breakStrictness,
+        includeFileHeader,
+        includeFileNameInHeader,
+        splitNamePattern,
+        addChatWrapper,
+        autoRepairFences,
+      };
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [
+    mode,
+    unit,
+    maxLimit,
+    overlapChars,
+    breakStrictness,
+    includeFileHeader,
+    includeFileNameInHeader,
+    splitNamePattern,
+    addChatWrapper,
+    autoRepairFences,
+  ]);
 
   // Debounce text updates by 200ms so typing stays responsive even on massive pastes
   useEffect(() => {
@@ -155,6 +284,10 @@ export default function App() {
       linesPerChunk,
       overlapChars,
       breakStrictness,
+      sourceFileName,
+      includeFileHeader,
+      includeFileNameInHeader,
+      splitNamePattern,
     });
   }, [
     debouncedText,
@@ -171,6 +304,10 @@ export default function App() {
     linesPerChunk,
     overlapChars,
     breakStrictness,
+    sourceFileName,
+    includeFileHeader,
+    includeFileNameInHeader,
+    splitNamePattern,
   ]);
 
   const isCalculating = sourceText !== debouncedText;
@@ -215,6 +352,10 @@ export default function App() {
     linesPerChunk,
     overlapChars,
     breakStrictness,
+    sourceFileName,
+    includeFileHeader,
+    includeFileNameInHeader,
+    splitNamePattern,
   ]);
 
   const activePresetId = useMemo(() => {
@@ -300,7 +441,7 @@ export default function App() {
     }
   };
 
-  const applyNewSourceImmediate = useCallback((nextText: string, fileName: string | null) => {
+  const applyNewSourceImmediate = useCallback((nextText: string, fileName: string) => {
     setSourceText(nextText);
     setDebouncedText(nextText);
     setSourceFileName(fileName);
@@ -309,7 +450,7 @@ export default function App() {
   }, []);
 
   const handleLoadSample = () => {
-    applyNewSourceImmediate(SAMPLE_TEXT, null);
+    applyNewSourceImmediate(SAMPLE_TEXT, 'documentation-guide.md');
     setMaxLimit(1200);
     setLimitInput('1200');
     setUnit('chars');
@@ -317,7 +458,7 @@ export default function App() {
   };
 
   const handleClear = () => {
-    applyNewSourceImmediate('', null);
+    applyNewSourceImmediate('', '');
     setCopiedIndices(new Set());
     setRecentlyCopiedIndex(null);
     setLiveAnnouncement('Cleared source text.');
@@ -393,14 +534,34 @@ export default function App() {
 
   const handleDownloadChunk = useCallback(
     (chunk: SplitChunk) => {
-      const base = sourceFileName
-        ? sourceFileName.replace(/\.[^.]+$/, '')
-        : 'chunkstudio';
-      const pad = String(chunk.index).padStart(String(chunk.total).length, '0');
-      downloadTextFile(`${base}-part-${pad}-of-${chunk.total}.txt`, chunk.formattedContent);
+      const cleanSource = sourceFileName.trim();
+      const dotIdx = cleanSource.lastIndexOf('.');
+      const base = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkstudio';
+      const safeLabel = chunk.splitLabel
+        .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .toLowerCase();
+      const hasCustomFile = /\{(name|base)\}/.test(splitNamePattern);
+      const fileName = hasCustomFile && safeLabel ? safeLabel : `${base}-${safeLabel || `part-${chunk.index}-of-${chunk.total}`}`;
+      const withExt = /\.[a-z0-9]{1,8}$/i.test(fileName) ? fileName : `${fileName}.txt`;
+      downloadTextFile(withExt, chunk.formattedContent);
     },
-    [sourceFileName]
+    [sourceFileName, splitNamePattern]
   );
+
+  const handleDownloadAll = useCallback(() => {
+    if (splitResult.chunks.length === 0) return;
+    const cleanSource = sourceFileName.trim();
+    const dotIdx = cleanSource.lastIndexOf('.');
+    const base = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkstudio';
+    const bundle = splitResult.chunks
+      .map((chunk) => `===== ${chunk.splitLabel} =====\n${chunk.formattedContent}`)
+      .join('\n\n');
+    downloadTextFile(`${base}-all-parts.txt`, bundle);
+    setLiveAnnouncement(`Downloaded all ${splitResult.chunks.length} parts.`);
+  }, [splitResult.chunks, sourceFileName]);
 
   const handleCopyNextUncopied = async () => {
     const nextChunk = splitResult.chunks.find((c) => !copiedIndices.has(c.index));
@@ -426,6 +587,33 @@ export default function App() {
       });
     }
   };
+
+  const copyNextRef = useRef<() => void>(() => {});
+  copyNextRef.current = () => {
+    if (splitResult.chunks.length > 0) {
+      void handleCopyNextUncopied();
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.key.toLowerCase() !== 'c') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+        'selectionStart' in target &&
+        (target as HTMLInputElement | HTMLTextAreaElement).selectionStart !==
+          (target as HTMLInputElement | HTMLTextAreaElement).selectionEnd
+      ) {
+        return;
+      }
+      e.preventDefault();
+      copyNextRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleToggleCollapse = useCallback((index: number) => {
     setCollapsedIndices((prev) => {
@@ -479,7 +667,7 @@ export default function App() {
       </div>
 
       {/* Top Bar Contract: Wordmark — 3 clean links — 1 action */}
-      <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/92 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-sm dark:border-[#242424] dark:bg-[#101010]/92 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
+      <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/97 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-[#242424] dark:bg-[#101010]/97 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
         <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-5 sm:px-8 lg:px-10">
           <a
             href="#workspace"
@@ -512,14 +700,28 @@ export default function App() {
             </a>
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-[#D4D4D4] bg-[#F6F6F6] px-3.5 text-xs font-medium text-[#3A3A3A] transition-colors duration-150 hover:bg-neutral-50 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-neutral-800"
-          >
-            {theme === 'dark' ? (
-              <>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              aria-label="Check for updates"
+              title="Check for updates"
+              className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+            >
+              <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHasExplicitTheme(true);
+                setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+              }}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 text-xs font-medium text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+            >
+              {theme === 'dark' ? (
+                <>
                 <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Light</span>
               </>
@@ -528,8 +730,9 @@ export default function App() {
                 <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Dark</span>
               </>
-            )}
-          </button>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -580,16 +783,6 @@ export default function App() {
                       Source
                     </label>
                   </h2>
-                  {sourceFileName && (
-                    <>
-                      <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="truncate max-w-[150px] text-xs font-mono text-neutral-500 dark:text-neutral-400">
-                        {sourceFileName}
-                      </span>
-                    </>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -635,7 +828,6 @@ export default function App() {
                   value={sourceText}
                   onChange={(e) => {
                     setSourceText(e.target.value);
-                    if (sourceFileName) setSourceFileName(null);
                     if (uploadError) setUploadError(null);
                   }}
                   placeholder="Paste text or drop a file (.txt, .md, .srt, .py, .ts)…"
@@ -657,6 +849,25 @@ export default function App() {
                   <span>{uploadError}</span>
                 </div>
               )}
+
+              {/* Single-line Source File Name Input */}
+              <div className="flex items-center gap-3 border-t border-[#E3E3E3] bg-[#F7F7F7] px-5 py-2.5 dark:border-[#262626] dark:bg-[#181818]">
+                <label
+                  htmlFor="source-file-name-input"
+                  className="shrink-0 text-xs font-medium text-neutral-600 dark:text-neutral-400 whitespace-nowrap"
+                >
+                  File name
+                </label>
+                <input
+                  id="source-file-name-input"
+                  type="text"
+                  value={sourceFileName}
+                  onChange={(e) => setSourceFileName(e.target.value)}
+                  placeholder="document.txt"
+                  spellCheck={false}
+                  className="h-8 w-full min-w-0 rounded-md border border-[#D4D4D4] bg-[#FBFBFB] px-2.5 font-mono text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#2E2E2E] dark:bg-[#1F1F1F] dark:text-[#E2E2E2] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
+                />
+              </div>
 
               {/* Editor Footer: Calm Unboxed Counters + Reading Font Toggle */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E3E3E3] bg-[#F3F3F3] px-5 py-2.5 dark:border-[#262626] dark:bg-[#151515]">
@@ -1254,6 +1465,68 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Split Top-Line Header (Tick marks + File name + Per-split name) */}
+                <div className="space-y-3 rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-3.5 dark:border-[#252525] dark:bg-[#121212]">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeFileHeader}
+                      onChange={(e) => setIncludeFileHeader(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
+                    />
+                    <span className="space-y-0.5">
+                      <span className="block text-[13.5px] font-medium leading-tight text-[#1F1F1F] dark:text-[#DFDFDF]">
+                        Wait-for-next header
+                      </span>
+                      <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                        Adds total parts and wait note on the first line of each split.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-2.5 pl-6 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeFileNameInHeader}
+                      onChange={(e) => setIncludeFileNameInHeader(e.target.checked)}
+                      className="h-4 w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
+                    />
+                    <span className="text-[13px] text-[#333333] dark:text-[#C8C8C8]">
+                      Include file name
+                    </span>
+                    {includeFileNameInHeader && !sourceFileName.trim() && (
+                      <span className="text-xs text-[#7A592A] dark:text-[#CFA974]">
+                        (enter in 01. Source)
+                      </span>
+                    )}
+                  </label>
+
+                  <div className="flex flex-col gap-1.5 pl-6 sm:flex-row sm:items-center sm:justify-between">
+                    <label
+                      htmlFor="split-name-input"
+                      className="shrink-0 text-[13px] text-[#333333] dark:text-[#C8C8C8] whitespace-nowrap"
+                    >
+                      Split name
+                    </label>
+                    <input
+                      id="split-name-input"
+                      type="text"
+                      value={splitNamePattern}
+                      onChange={(e) => setSplitNamePattern(e.target.value)}
+                      placeholder="Part"
+                      spellCheck={false}
+                      className="h-8 w-full sm:w-56 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-2.5 font-mono text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
+                    />
+                  </div>
+                  <p className="pl-6 text-[11.5px] text-neutral-500 dark:text-neutral-400">
+                    Label like <code className="font-mono">Section</code> or pattern using{' '}
+                    <code className="font-mono">{'{base}'}</code>,{' '}
+                    <code className="font-mono">{'{name}'}</code>,{' '}
+                    <code className="font-mono">{'{n}'}</code>,{' '}
+                    <code className="font-mono">{'{total}'}</code>.
+                  </p>
+                </div>
+
                 <label className="flex items-start justify-between gap-5 cursor-pointer">
                   <div className="space-y-0.5">
                     <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
@@ -1355,6 +1628,16 @@ export default function App() {
                         <span>Collapse</span>
                       </>
                     )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadAll}
+                    title="Download all parts"
+                    aria-label="Download all parts as text file"
+                    className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   </button>
 
                   {copiedCount > 0 && !allCopied && (
@@ -1536,6 +1819,7 @@ export default function App() {
           </a>
         </div>
       </footer>
+      <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />
     </div>
   );
 }

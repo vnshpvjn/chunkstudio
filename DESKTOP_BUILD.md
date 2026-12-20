@@ -47,6 +47,25 @@ chmod +x ChunkStudio_*.AppImage
 
 > Note: Unsigned installers may show a Windows SmartScreen prompt on first run—click **More info → Run anyway** (or add code-signing secrets to the workflow for signed releases).
 
+## Automatic In-Place Updates (Public / Private Keys)
+
+Never commit a private signing key to GitHub. Generate your keypair privately once:
+
+```bash
+npx --yes @tauri-apps/cli@^2 signer generate -w ~/.tauri/chunkstudio.key
+```
+
+This creates two files on your computer:
+- `~/.tauri/chunkstudio.key` — **private key** (keep secret)
+- `~/.tauri/chunkstudio.key.pub` — **public key**
+
+Add them under **GitHub Repository → Settings → Secrets and variables → Actions**:
+1. `TAURI_SIGNING_PRIVATE_KEY` → full contents of `~/.tauri/chunkstudio.key`
+2. `TAURI_UPDATER_PUBKEY` → full contents of `~/.tauri/chunkstudio.key.pub`
+3. `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` → password you chose during generation (optional if blank)
+
+Once added, every GitHub Actions release automatically signs Windows 11 and Linux AppImage builds, attaches `.sig` files, and generates `latest.json` so the in-app update icon installs upgrades directly in place.
+
 ## Local Development (Optional)
 ```bash
 npm install

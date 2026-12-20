@@ -47,11 +47,16 @@ export interface SplitOptions {
   linesPerChunk: number;
   overlapChars: number;
   breakStrictness: BreakStrictness;
+  sourceFileName?: string;
+  includeFileHeader?: boolean;
+  includeFileNameInHeader?: boolean;
+  splitNamePattern?: string;
 }
 
 export interface SplitChunk {
   index: number;
   total: number;
+  splitLabel: string;
   rawContent: string;
   formattedContent: string;
   rawCharCount: number;
@@ -82,10 +87,27 @@ export interface SplitResult {
   elapsedMs: number;
 }
 
-const textEncoder = new TextEncoder();
-
 export function getUtf8ByteLength(text: string): number {
-  return textEncoder.encode(text).length;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 export function measureUnit(text: string, unit: LimitUnit): number {
@@ -646,15 +668,107 @@ function getOverlapTail(prevSlice: string, targetChars: number): string {
   return tail.trimStart();
 }
 
+export function formatSplitLabel(
+  pattern: string | undefined,
+  partNum: number,
+  total: number,
+  sourceFileName?: string
+): string {
+  const cleanName = (sourceFileName ?? '').trim();
+  const dotIdx = cleanName.lastIndexOf('.');
+  const base = dotIdx > 0 ? cleanName.slice(0, dotIdx) : cleanName || 'part';
+  const ext = dotIdx > 0 ? cleanName.slice(dotIdx) : '';
+  const rawPattern = (pattern ?? '').trim() || 'Part';
+
+  const hasPlaceholder = /\{(name|base|ext|n|total)\}/.test(rawPattern);
+  if (!hasPlaceholder) {
+    return `${rawPattern} ${partNum}/${total}`;
+  }
+
+  return rawPattern
+    .replaceAll('{name}', cleanName || base)
+    .replaceAll('{base}', base)
+    .replaceAll('{ext}', ext)
+    .replaceAll('{n}', String(partNum))
+    .replaceAll('{total}', String(total));
+}
+
+function buildTopLineHeader(
+  partNum: number,
+  total: number,
+  splitLabel: string,
+  sourceFileName: string,
+  includeFileName: boolean,
+  pattern: string
+): string {
+  const cleanName = sourceFileName.trim();
+  const patternHasFile = /\{(name|base)\}/.test(pattern);
+  const filePrefix = includeFileName && cleanName && !patternHasFile ? `File: ${cleanName} | ` : '';
+  const status = partNum < total ? 'Wait for the next part.' : 'All parts sent.';
+  return `${filePrefix}${splitLabel} — ${status}\n\n`;
+}
+
+function buildWrapperHeader(
+  partNum: number,
+  total: number,
+  splitLabel: string,
+  sourceFileName: string,
+  includeFileName: boolean,
+  includeWaitNotice: boolean,
+  pattern: string
+): string {
+  const cleanName = sourceFileName.trim();
+  const patternHasFile = /\{(name|base)\}/.test(pattern);
+  const fileSuffix = includeFileName && cleanName && !patternHasFile ? ` — File: ${cleanName}` : '';
+  const lead = includeWaitNotice
+    ? `Hold your response until I send all ${total} parts. Wait for the next part.`
+    : `Hold your response until I send all ${total} parts. Reply only "Received ${partNum}/${total}".`;
+  if (partNum === total && includeWaitNotice) {
+    return `[START ${splitLabel}${fileSuffix}]\nAll ${total} parts sent.\n\n`;
+  }
+  return `[START ${splitLabel}${fileSuffix}]\n${lead}\n\n`;
+}
+
+function buildWrapperFooter(partNum: number, total: number, splitLabel: string): string {
+  return partNum === total
+    ? `\n\n[END ${splitLabel} — ALL PARTS SENT. YOU MAY NOW RESPOND.]`
+    : `\n\n[END ${splitLabel}]`;
+}
+
 function getWrapperOverhead(
   unit: LimitUnit,
   addChatWrapper: boolean,
+  includeFileHeader: boolean,
+  includeFileName: boolean,
+  sourceFileName: string,
+  splitNamePattern: string,
   autoRepairFences: boolean,
   overlapChars: number
 ): number {
   let overhead = 0;
+  const sampleLabel = formatSplitLabel(splitNamePattern, 999, 999, sourceFileName);
   if (addChatWrapper) {
-    overhead += unit === 'bytes' ? 210 : 205;
+    const h = buildWrapperHeader(
+      998,
+      999,
+      sampleLabel,
+      sourceFileName,
+      includeFileName,
+      includeFileHeader,
+      splitNamePattern
+    );
+    const f = buildWrapperFooter(999, 999, sampleLabel);
+    overhead += Math.max(measureUnit(h, unit), 0) + Math.max(measureUnit(f, unit), 0) + 8;
+  } else if (includeFileHeader) {
+    const h = buildTopLineHeader(
+      998,
+      999,
+      sampleLabel,
+      sourceFileName,
+      includeFileName,
+      splitNamePattern
+    );
+    overhead += measureUnit(h, unit) + 4;
   }
   if (autoRepairFences) {
     overhead += 32;
@@ -664,16 +778,6 @@ function getWrapperOverhead(
     overhead += unit === 'bytes' ? Math.ceil(overlapChars * 1.15) + 4 : overlapChars + 4;
   }
   return overhead;
-}
-
-function buildWrapperHeader(partNum: number, total: number): string {
-  return `[START PART ${partNum}/${total}]\nHold your response until I send all ${total} parts. Reply only "Received ${partNum}/${total}".\n\n`;
-}
-
-function buildWrapperFooter(partNum: number, total: number): string {
-  return partNum === total
-    ? `\n\n[END PART ${partNum}/${total} — ALL PARTS SENT. YOU MAY NOW RESPOND.]`
-    : `\n\n[END PART ${partNum}/${total}]`;
 }
 
 export function splitTextLossless(text: string, options: SplitOptions): SplitResult {
@@ -708,9 +812,18 @@ export function splitTextLossless(text: string, options: SplitOptions): SplitRes
     options.overlapChars > 0 && options.overlapChars < maxLimit * 0.45
       ? Math.floor(options.overlapChars)
       : 0;
+  const sourceFileName = options.sourceFileName ?? '';
+  const includeFileHeader = Boolean(options.includeFileHeader);
+  const includeFileNameInHeader = Boolean(options.includeFileNameInHeader);
+  const splitNamePattern = options.splitNamePattern ?? 'Part';
+
   const overhead = getWrapperOverhead(
     options.unit,
     options.addChatWrapper,
+    includeFileHeader,
+    includeFileNameInHeader,
+    sourceFileName,
+    splitNamePattern,
     repairFencesActive,
     effectiveOverlap
   );
@@ -863,8 +976,28 @@ export function splitTextLossless(text: string, options: SplitOptions): SplitRes
     const overlapPrefix = overlapText ? `${overlapText}\n` : '';
 
     const payload = `${overlapPrefix}${reopenPrefix}${slice}${closeSuffix}`;
-    const header = options.addChatWrapper ? buildWrapperHeader(partNum, total) : '';
-    const footer = options.addChatWrapper ? buildWrapperFooter(partNum, total) : '';
+    const splitLabel = formatSplitLabel(splitNamePattern, partNum, total, sourceFileName);
+    const header = options.addChatWrapper
+      ? buildWrapperHeader(
+          partNum,
+          total,
+          splitLabel,
+          sourceFileName,
+          includeFileNameInHeader,
+          includeFileHeader,
+          splitNamePattern
+        )
+      : includeFileHeader
+      ? buildTopLineHeader(
+          partNum,
+          total,
+          splitLabel,
+          sourceFileName,
+          includeFileNameInHeader,
+          splitNamePattern
+        )
+      : '';
+    const footer = options.addChatWrapper ? buildWrapperFooter(partNum, total, splitLabel) : '';
     const formattedContent = `${header}${payload}${footer}`;
     const formattedCharCount = formattedContent.length;
     const formattedByteCount = getUtf8ByteLength(formattedContent);
@@ -876,6 +1009,7 @@ export function splitTextLossless(text: string, options: SplitOptions): SplitRes
     return {
       index: partNum,
       total,
+      splitLabel,
       rawContent: slice,
       formattedContent,
       rawCharCount,

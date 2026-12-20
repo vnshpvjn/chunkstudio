@@ -67,7 +67,7 @@ export const SegmentCard = React.memo(function SegmentCard({
   return (
     <article
       ref={cardRef}
-      className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-colors duration-150 dark:bg-[#1C1C1C] dark:shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
+      className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-colors duration-150 [content-visibility:auto] [contain-intrinsic-size:0_260px] dark:bg-[#1C1C1C] dark:shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
         isCopied
           ? 'border-[#B9C9C1] dark:border-[#2E4239]'
           : chunk.isOverLimit
@@ -94,7 +94,7 @@ export const SegmentCard = React.memo(function SegmentCard({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
               <span className="text-sm font-semibold text-[#1F1F1F] dark:text-[#DEDEDE] tabular-nums whitespace-nowrap">
-                Part {chunk.index}/{chunk.total}
+                {chunk.splitLabel}
               </span>
               {isCopied && (
                 <>
