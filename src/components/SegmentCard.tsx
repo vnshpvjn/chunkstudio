@@ -67,7 +67,7 @@ export const SegmentCard = React.memo(function SegmentCard({
   return (
     <article
       ref={cardRef}
-      className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-colors duration-150 [content-visibility:auto] [contain-intrinsic-size:0_260px] dark:bg-[#1C1C1C] dark:shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
+      className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-colors duration-150 [content-visibility:auto] [contain-intrinsic-size:0_260px] dark:bg-[#1C1C1C] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
         isCopied
           ? 'border-[#B9C9C1] dark:border-[#2E4239]'
           : chunk.isOverLimit
@@ -76,18 +76,18 @@ export const SegmentCard = React.memo(function SegmentCard({
       }`}
     >
       {/* Quieter matte chrome header so content below leads focus */}
-      <div className="flex items-center justify-between gap-4 border-b border-[#E3E3E3] bg-[#F3F3F3] px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
+      <div className="flex items-center justify-between gap-2.5 sm:gap-4 border-b border-[#E5E5E5] bg-[#F4F4F4] px-3.5 sm:px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
         <button
           type="button"
           onClick={() => onToggleCollapse(chunk.index)}
           aria-expanded={!isCollapsed}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
+          className="flex min-h-[44px] lg:min-h-0 min-w-0 flex-1 items-center gap-2 sm:gap-3 rounded-lg py-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-200">
+          <span className="flex h-9 w-9 lg:h-7 lg:w-7 shrink-0 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200">
             {isCollapsed ? (
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              <ChevronRight className="h-[18px] w-[18px] lg:h-4 lg:w-4" aria-hidden="true" />
             ) : (
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              <ChevronDown className="h-[18px] w-[18px] lg:h-4 lg:w-4" aria-hidden="true" />
             )}
           </span>
 
@@ -167,16 +167,16 @@ export const SegmentCard = React.memo(function SegmentCard({
             onClick={() => onDownload(chunk)}
             title={`Download part ${chunk.index} as .txt`}
             aria-label={`Download part ${chunk.index} as text file`}
-            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F8F8F8] text-[#4F4F4F] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1A1A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#303030] dark:bg-[#202020] dark:text-[#B5B5B5] dark:hover:bg-[#2A2A2A] dark:hover:text-[#E5E5E5]"
+            className="inline-flex h-10 w-10 lg:h-9 lg:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F8F8F8] text-[#4A4A4A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1A1A1A] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#303030] dark:bg-[#202020] dark:text-[#BDBDBD] dark:hover:bg-[#2A2A2A] dark:hover:text-[#E5E5E5]"
           >
-            <Download className="h-4 w-4" aria-hidden="true" />
+            <Download className="h-[17px] w-[17px] lg:h-4 lg:w-4" aria-hidden="true" />
           </button>
 
           <button
             type="button"
             onClick={() => onCopy(chunk)}
             aria-label={`Copy part ${chunk.index} to clipboard`}
-            className={`inline-flex h-10 sm:h-9 min-w-[88px] items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+            className={`inline-flex h-10 lg:h-9 min-w-[82px] lg:min-w-[88px] items-center justify-center gap-1.5 rounded-lg px-3.5 lg:px-4 text-[13px] lg:text-xs font-semibold transition-colors duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
               isRecentlyCopied
                 ? 'bg-[#355A4A] text-[#F1F5F3] hover:bg-[#2C4C3E] dark:bg-[#35594A] dark:text-[#EDF3F0]'
                 : isCopied
@@ -186,12 +186,12 @@ export const SegmentCard = React.memo(function SegmentCard({
           >
             {isRecentlyCopied ? (
               <>
-                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <Check className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                 <span>Copied</span>
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <Copy className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                 <span>Copy</span>
               </>
             )}
@@ -217,7 +217,7 @@ export const SegmentCard = React.memo(function SegmentCard({
       {isCollapsed ? (
         <div
           dir="auto"
-          className={`px-5 py-3 text-xs text-[#6B6B6B] dark:text-[#929292] truncate ${
+          className={`px-4 sm:px-5 py-3.5 text-[12.5px] lg:text-xs text-[#6B6B6B] dark:text-[#929292] truncate ${
             readingFont === 'mono' ? 'font-mono' : 'font-sans'
           }`}
         >
@@ -227,14 +227,14 @@ export const SegmentCard = React.memo(function SegmentCard({
         <div>
           <pre
             dir="auto"
-            className={`max-h-[340px] overflow-y-auto whitespace-pre-wrap break-words px-5 py-4 text-[13.5px] sm:text-[14px] leading-[1.7] text-[#1A1A1A] dark:text-[#E2E2E2] selection:bg-neutral-300/60 dark:selection:bg-neutral-700 ${
+            className={`max-h-[360px] lg:max-h-[340px] overflow-y-auto whitespace-pre-wrap break-words px-4 sm:px-5 py-4.5 sm:py-5 lg:py-4 text-[14px] sm:text-[14.5px] lg:text-[14px] leading-[1.72] text-[#1A1A1A] dark:text-[#E2E2E2] selection:bg-neutral-300/60 dark:selection:bg-neutral-700 ${
               readingFont === 'mono' ? 'font-mono' : 'font-sans'
             }`}
           >
             {chunk.formattedContent}
           </pre>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[#E6E6E6] bg-[#F3F3F3] px-5 py-2 text-xs text-[#666666] dark:border-[#262626] dark:bg-[#151515] dark:text-[#8F8F8F]">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[#E6E6E6] bg-[#F4F4F4] px-4 sm:px-5 py-2.5 lg:py-2 text-xs text-[#666666] dark:border-[#262626] dark:bg-[#151515] dark:text-[#8F8F8F]">
             <span>{REASON_LABELS[chunk.splitReason]}</span>
             <span className="tabular-nums">
               Raw: {chunk.rawCharCount.toLocaleString()} chars ·{' '}

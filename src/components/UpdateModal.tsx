@@ -385,21 +385,24 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 dark:bg-black/60"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/35 p-0 sm:p-4 dark:bg-black/60"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="update-modal-title"
     >
       <div
-        className="w-full max-w-md overflow-hidden rounded-xl border border-[#D4D4D4] bg-[#F4F4F4] shadow-[0_12px_36px_rgba(0,0,0,0.16)] dark:border-[#2C2C2C] dark:bg-[#181818] dark:shadow-[0_18px_48px_rgba(0,0,0,0.55)]"
+        className="w-full max-w-md max-h-[88svh] overflow-y-auto rounded-t-2xl sm:rounded-xl border border-b-0 sm:border-b border-[#D4D4D4] bg-[#F4F4F4] pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-0 shadow-[0_12px_36px_rgba(0,0,0,0.16)] dark:border-[#2C2C2C] dark:bg-[#181818] dark:shadow-[0_18px_48px_rgba(0,0,0,0.55)]"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1" aria-hidden="true">
+          <span className="h-1 w-10 rounded-full bg-[#CECECE] dark:bg-[#383838]" />
+        </div>
         <div className="flex items-center justify-between border-b border-[#E3E3E3] px-5 py-3.5 dark:border-[#262626]">
           <div>
             <h2
               id="update-modal-title"
-              className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#E2E2E2]"
+              className="text-[16px] sm:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#E2E2E2]"
             >
               Updates
             </h2>
@@ -411,13 +414,13 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Close updates dialog"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-[#E6E6E6] hover:text-[#1F1F1F] dark:text-neutral-400 dark:hover:bg-[#262626] dark:hover:text-[#E2E2E2]"
+            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-[#E6E6E6] hover:text-[#1F1F1F] dark:text-neutral-400 dark:hover:bg-[#262626] dark:hover:text-[#E2E2E2]"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X className="h-[18px] w-[18px] sm:h-4 sm:w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="space-y-4 px-5 py-4 text-[13px]">
+        <div className="space-y-4 px-5 py-5 sm:py-4 text-[13.5px] sm:text-[13px]">
           {status === 'checking' && (
             <div className="flex items-center gap-2.5 text-neutral-600 dark:text-neutral-300">
               <RefreshCw className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
@@ -653,11 +656,11 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                   onChange={(e) => setRepoInput(e.target.value)}
                   placeholder="owner/chunkstudio"
                   spellCheck={false}
-                  className="h-8 flex-1 min-w-0 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-2.5 font-mono text-xs text-[#1F1F1F] focus:border-[#4A4A4A] focus:outline-none dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#E2E2E2]"
+                  className="h-10 sm:h-8 flex-1 min-w-0 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 sm:px-2.5 font-mono text-[16px] sm:text-xs text-[#1F1F1F] focus:border-[#4A4A4A] focus:outline-none dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#E2E2E2]"
                 />
                 <button
                   type="submit"
-                  className="h-8 rounded-md bg-[#262626] px-3 text-xs font-medium text-[#F4F4F4] hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414]"
+                  className="h-10 sm:h-8 rounded-md bg-[#262626] px-4 sm:px-3 text-xs font-medium text-[#F4F4F4] hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414]"
                 >
                   Save
                 </button>
@@ -672,7 +675,7 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                       setRepoInput(repo);
                       setShowRepoInput(true);
                     }}
-                    className="hover:text-[#1F1F1F] dark:hover:text-[#E2E2E2]"
+                    className="min-h-[36px] sm:min-h-0 px-1 hover:text-[#1F1F1F] dark:hover:text-[#E2E2E2]"
                   >
                     Change
                   </button>
@@ -680,9 +683,9 @@ export function UpdateModal({ open, onClose }: UpdateModalProps) {
                     type="button"
                     onClick={() => void checkForUpdates(repo)}
                     disabled={status === 'checking' || status === 'installing'}
-                    className="inline-flex items-center gap-1 hover:text-[#1F1F1F] disabled:opacity-50 dark:hover:text-[#E2E2E2]"
+                    className="inline-flex min-h-[36px] sm:min-h-0 items-center gap-1 px-1 hover:text-[#1F1F1F] disabled:opacity-50 dark:hover:text-[#E2E2E2]"
                   >
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <RefreshCw className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
                     <span>Recheck</span>
                   </button>
                 </div>

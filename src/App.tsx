@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ArrowRight,
   Check,
   CheckCircle2,
   ChevronsDownUp,
@@ -9,6 +10,7 @@ import {
   CopyCheck,
   Download,
   FileText,
+  Layers,
   Moon,
   RotateCcw,
   Sun,
@@ -40,6 +42,10 @@ import { decodeBytesAuto } from './utils/textEncoding';
 import { SegmentCard } from './components/SegmentCard';
 import { GuideAndFaq } from './components/GuideAndFaq';
 import { UpdateModal } from './components/UpdateModal';
+import { BrandIcon } from './components/BrandIcon';
+import { MobileNavBar, type AppTab } from './components/MobileNavBar';
+import { TabletSidebar } from './components/TabletSidebar';
+import { useViewportMode } from './hooks/useViewportMode';
 
 const INITIAL_VISIBLE_SEGMENTS = 30;
 const VISIBLE_INCREMENT = 30;
@@ -140,6 +146,8 @@ export default function App() {
   });
   const [readingFont, setReadingFont] = useState<'mono' | 'sans'>(getInitialFont);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const viewport = useViewportMode();
+  const [activeTab, setActiveTab] = useState<AppTab>('source');
 
   // Source text & debounced mirror for low-CPU typing on 250k+ char docs
   const [sourceText, setSourceText] = useState<string>(SAMPLE_TEXT);
@@ -683,133 +691,49 @@ export default function App() {
     return splitResult.chunks.slice(0, visibleCount);
   }, [splitResult.chunks, visibleCount]);
 
-  return (
-    <div className="min-h-screen bg-[#ECECEC] text-[#1F1F1F] transition-colors duration-150 dark:bg-[#101010] dark:text-[#E0E0E0]">
-      {/* Screen-reader status announcer */}
-      <div aria-live="polite" className="sr-only">
-        {liveAnnouncement}
-      </div>
+  const handleToggleTheme = useCallback(() => {
+    setHasExplicitTheme(true);
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
 
-      {/* Top Bar Contract: Wordmark — 3 clean links — 1 action */}
-      <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/97 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-[#242424] dark:bg-[#101010]/97 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
-        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-5 sm:px-8 lg:px-10">
-          <a
-            href="#workspace"
-            className="text-[19px] font-bold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap shrink-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
-          >
-            ChunkStudio
-          </a>
+  const handleSelectTab = useCallback((tab: AppTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
 
-          <nav
-            aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-600 dark:text-neutral-400"
-          >
-            <a
-              href="#workspace"
-              className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
-            >
-              Workspace
-            </a>
-            <a
-              href="#how-it-works"
-              className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
-            >
-              Guide
-            </a>
-            <a
-              href="#faq"
-              className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
-            >
-              FAQ
-            </a>
-          </nav>
+  const hasSegmentIssue = !splitResult.isLossless || splitResult.overLimitCount > 0;
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setUpdateModalOpen(true)}
-              aria-label="Check for updates"
-              title="Check for updates"
-              className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
-            >
-              <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setHasExplicitTheme(true);
-                setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-              }}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 text-xs font-medium text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
-            >
-              {theme === 'dark' ? (
-                <>
-                <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Dark</span>
-              </>
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Studio Area */}
-      <main id="workspace" className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-8 sm:pt-10 pb-16">
-        {/* Calm Page Intro */}
-        <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-          <div className="max-w-2xl">
-            <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18] text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]">
-              Lossless text splitter
-            </h1>
-            <p className="mt-2 text-[15px] leading-[1.6] text-neutral-600 dark:text-neutral-400">
-              Split files, code, and scripts cleanly—then fit AI or TTS limits.
-            </p>
-          </div>
-          <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap pb-1">
-            Local only
-          </p>
-        </div>
-
-        {/* Balanced, Stable 2-Column Composition */}
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
-          {/* LEFT COLUMN: 01. Source Text + 02. Split Rules */}
-          <div className="lg:col-span-6 space-y-6">
-            {/* Step 1: Source Text */}
+  const sourceSection = (
             <section
               aria-labelledby="step-source-heading"
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-[0_1px_4px_rgba(0,0,0,0.06)] transition-colors duration-150 dark:bg-[#1C1C1C] dark:shadow-[0_6px_20px_rgba(0,0,0,0.4)] ${
+              className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-none lg:shadow-[0_1px_4px_rgba(0,0,0,0.06)] transition-colors duration-150 dark:bg-[#1C1C1C] dark:shadow-none lg:dark:shadow-[0_6px_20px_rgba(0,0,0,0.4)] ${
                 isDraggingFile
                   ? 'border-neutral-900 ring-2 ring-neutral-900/15 dark:border-neutral-200 dark:ring-white/15'
-                  : 'border-[#D6D6D6] dark:border-[#2A2A2A]'
+                  : 'border-[#D8D8D8] dark:border-[#2A2A2A]'
               }`}
             >
               {/* Editor Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E3E3E3] bg-[#F3F3F3] px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 border-b border-[#E5E5E5] bg-[#F4F4F4] px-4 sm:px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
                 <div className="flex min-w-0 items-center gap-2">
                   <h2
                     id="step-source-heading"
-                    className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                    className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
                   >
                     <label htmlFor="source-textarea" className="cursor-pointer">
-                      <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                        01.
-                      </span>
+                      {viewport === 'desktop' && (
+                        <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                          01.
+                        </span>
+                      )}
                       Source
                     </label>
                   </h2>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 sm:gap-2">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -820,27 +744,28 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#CFCFCF] bg-[#FAFAFA] px-3 text-xs font-semibold text-[#1F1F1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:hover:bg-neutral-800"
+                    className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg border border-[#CFCFCF] bg-[#FAFAFA] px-3.5 lg:px-3 text-[13px] lg:text-xs font-semibold text-[#1F1F1F] transition-colors hover:bg-neutral-50 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:hover:bg-neutral-800"
                   >
-                    <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <Upload className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                     <span>Upload</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleLoadSample}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white"
+                    className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg px-3 lg:px-2.5 text-[13px] lg:text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white"
                   >
-                    <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <FileText className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                     <span>Sample</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleClear}
                     disabled={!sourceText}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-neutral-600 transition-colors hover:bg-[#F9F2F2] hover:text-[#863838] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-[#231515] dark:hover:text-[#E2A1A1]"
+                    aria-label="Clear source text"
+                    className="inline-flex h-10 w-10 sm:w-auto sm:px-3 lg:h-9 lg:px-2.5 items-center justify-center gap-1.5 rounded-lg text-[13px] lg:text-xs font-medium text-neutral-600 transition-colors hover:bg-[#F9F2F2] hover:text-[#863838] active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-[#231515] dark:hover:text-[#E2A1A1]"
                   >
-                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Clear</span>
+                    <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline">Clear</span>
                   </button>
                 </div>
               </div>
@@ -857,9 +782,13 @@ export default function App() {
                   }}
                   placeholder="Paste text or drop a file (.txt, .md, .srt, .py, .ts)…"
                   spellCheck={false}
-                  className={`block h-[300px] sm:h-[340px] w-full resize-y bg-transparent px-5 py-4 text-[14px] leading-[1.7] text-[#1A1A1A] placeholder:text-[#8A8A8A] focus:outline-none dark:text-[#E2E2E2] dark:placeholder:text-[#666666] ${
-                    readingFont === 'mono' ? 'font-mono' : 'font-sans'
-                  }`}
+                  className={`block w-full resize-y bg-transparent px-4 sm:px-5 py-4.5 sm:py-5 lg:py-4 text-[16px] lg:text-[14px] leading-[1.68] text-[#1A1A1A] placeholder:text-[#8A8A8A] focus:outline-none dark:text-[#E2E2E2] dark:placeholder:text-[#666666] ${
+                    viewport === 'mobile'
+                      ? 'h-[calc(100svh-21.5rem)] min-h-[220px] max-h-[420px]'
+                      : viewport === 'tablet'
+                      ? 'h-[34svh] min-h-[240px] min-[900px]:h-[calc(100svh-18.5rem)] min-[900px]:min-h-[300px]'
+                      : 'h-[300px] sm:h-[340px]'
+                  } ${readingFont === 'mono' ? 'font-mono' : 'font-sans'}`}
                 />
                 {isDraggingFile && (
                   <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-neutral-100/92 text-sm font-semibold text-neutral-900 dark:bg-[#1A1A1A]/92 dark:text-neutral-100">
@@ -869,17 +798,17 @@ export default function App() {
               </div>
 
               {uploadError && (
-                <div className="flex items-center gap-2 border-t border-[#E2D5C1] bg-[#FAF6F0] px-5 py-2.5 text-xs text-[#6B4B20] dark:border-[#3D3122] dark:bg-[#1A1510] dark:text-[#D9B88C]">
+                <div className="flex items-center gap-2 border-t border-[#E2D5C1] bg-[#FAF6F0] px-4 sm:px-5 py-3 text-[13px] lg:text-xs text-[#6B4B20] dark:border-[#3D3122] dark:bg-[#1A1510] dark:text-[#D9B88C]">
                   <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{uploadError}</span>
                 </div>
               )}
 
               {/* Single-line Source File Name Input */}
-              <div className="flex items-center gap-3 border-t border-[#E3E3E3] bg-[#F7F7F7] px-5 py-2.5 dark:border-[#262626] dark:bg-[#181818]">
+              <div className="flex items-center gap-3 border-t border-[#E5E5E5] bg-[#F7F7F7] px-4 sm:px-5 py-3 lg:py-2.5 dark:border-[#262626] dark:bg-[#181818]">
                 <label
                   htmlFor="source-file-name-input"
-                  className="shrink-0 text-xs font-medium text-neutral-600 dark:text-neutral-400 whitespace-nowrap"
+                  className="shrink-0 text-[13px] lg:text-xs font-medium text-neutral-600 dark:text-neutral-400 whitespace-nowrap"
                 >
                   File name
                 </label>
@@ -890,13 +819,13 @@ export default function App() {
                   onChange={(e) => setSourceFileName(e.target.value)}
                   placeholder="document.txt"
                   spellCheck={false}
-                  className="h-8 w-full min-w-0 rounded-md border border-[#D4D4D4] bg-[#FBFBFB] px-2.5 font-mono text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#2E2E2E] dark:bg-[#1F1F1F] dark:text-[#E2E2E2] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
+                  className="h-10 lg:h-8 w-full min-w-0 rounded-lg lg:rounded-md border border-[#D4D4D4] bg-[#FBFBFB] px-3 lg:px-2.5 font-mono text-[16px] lg:text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#2E2E2E] dark:bg-[#1F1F1F] dark:text-[#E2E2E2] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
                 />
               </div>
 
               {/* Editor Footer: Calm Unboxed Counters + Reading Font Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E3E3E3] bg-[#F3F3F3] px-5 py-2.5 dark:border-[#262626] dark:bg-[#151515]">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-neutral-600 dark:text-neutral-400 tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E5E5] bg-[#F4F4F4] px-4 sm:px-5 py-3 lg:py-2.5 dark:border-[#262626] dark:bg-[#151515]">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] lg:text-xs text-neutral-600 dark:text-neutral-400 tabular-nums">
                   <span>{liveInputStats.chars.toLocaleString()} chars</span>
                   <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
                     ·
@@ -925,13 +854,13 @@ export default function App() {
                   <div
                     role="group"
                     aria-label="Text reading font"
-                    className="inline-flex rounded-md bg-[#E3E3E3] p-0.5 dark:bg-[#111111]"
+                    className="inline-flex rounded-lg lg:rounded-md bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
                   >
                     <button
                       type="button"
                       onClick={() => setReadingFont('mono')}
                       aria-pressed={readingFont === 'mono'}
-                      className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                      className={`min-h-[34px] lg:min-h-0 rounded-[6px] lg:rounded-[4px] px-3 lg:px-2 py-1 lg:py-0.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                         readingFont === 'mono'
                           ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                           : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -943,7 +872,7 @@ export default function App() {
                       type="button"
                       onClick={() => setReadingFont('sans')}
                       aria-pressed={readingFont === 'sans'}
-                      className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                      className={`min-h-[34px] lg:min-h-0 rounded-[6px] lg:rounded-[4px] px-3 lg:px-2 py-1 lg:py-0.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                         readingFont === 'sans'
                           ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                           : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -954,22 +883,47 @@ export default function App() {
                   </div>
                 </div>
               </div>
+              {viewport === 'mobile' && totalChunks > 0 && (
+                <div className="flex items-center justify-between gap-3 border-t border-[#E5E5E5] bg-[#FBFBFB] px-4 py-3.5 dark:border-[#262626] dark:bg-[#191919]">
+                  <span className="inline-flex items-center gap-2 text-[13px] font-medium text-neutral-700 tabular-nums dark:text-neutral-300">
+                    {splitResult.isLossless ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#37614E] dark:text-[#78B097]" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-[#8C3B3B] dark:text-[#DC9494]" aria-hidden="true" />
+                    )}
+                    <span>
+                      {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ready
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('parts')}
+                    className="inline-flex h-11 items-center gap-2 rounded-lg bg-[#262626] px-4.5 text-[13.5px] font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] active:scale-[0.97] whitespace-nowrap shrink-0 dark:bg-[#D4D4D4] dark:text-[#141414]"
+                  >
+                    <span>View parts</span>
+                    <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
             </section>
+  );
 
-            {/* Step 2 (Priority 1): File & Document Split Rules */}
+  const splitRulesSection = (
             <section
               aria-labelledby="step-rules-heading"
-              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
+              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
             >
               {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 lg:py-3.5">
                 <h2
                   id="step-rules-heading"
-                  className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                  className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
                 >
-                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                    02.
-                  </span>
+                  {viewport === 'desktop' && (
+                    <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                      02.
+                    </span>
+                  )}
                   Split rules
                 </h2>
 
@@ -977,13 +931,13 @@ export default function App() {
                   <div
                     role="group"
                     aria-label="Break balance preference"
-                    className="inline-flex rounded-lg bg-[#E6E6E6] p-0.5 dark:bg-[#111111]"
+                    className="inline-flex rounded-lg bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
                   >
                     <button
                       type="button"
                       onClick={() => setBreakStrictness('natural')}
                       aria-pressed={breakStrictness === 'natural'}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                      className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                         breakStrictness === 'natural'
                           ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                           : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -995,7 +949,7 @@ export default function App() {
                       type="button"
                       onClick={() => setBreakStrictness('tight')}
                       aria-pressed={breakStrictness === 'tight'}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                      className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                         breakStrictness === 'tight'
                           ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                           : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -1008,9 +962,9 @@ export default function App() {
               </div>
 
               {/* Split Modes (File-first arrangement) */}
-              <div className="p-5 space-y-4">
+              <div className="p-4 sm:p-5 space-y-5">
                 <div className="space-y-2.5">
-                  <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
                     Content
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -1022,9 +976,9 @@ export default function App() {
                           type="button"
                           onClick={() => setMode(m.id)}
                           aria-pressed={isActive}
-                          className={`min-h-[38px] rounded-lg border px-3 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          className={`min-h-[42px] lg:min-h-[38px] rounded-lg border px-3.5 lg:px-3 text-[13.5px] lg:text-[13px] font-medium transition-colors duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                             isActive
-                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] shadow-[0_1px_2px_rgba(0,0,0,0.14)] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
                               : 'border-[#D6D6D6] bg-transparent text-[#444444] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#B8B8B8] dark:hover:bg-[#222222]'
                           }`}
                         >
@@ -1036,7 +990,7 @@ export default function App() {
                 </div>
 
                 <div className="space-y-2.5">
-                  <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
                     Structure
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -1048,9 +1002,9 @@ export default function App() {
                           type="button"
                           onClick={() => setMode(m.id)}
                           aria-pressed={isActive}
-                          className={`min-h-[38px] rounded-lg border px-3 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          className={`min-h-[42px] lg:min-h-[38px] rounded-lg border px-3.5 lg:px-3 text-[13.5px] lg:text-[13px] font-medium transition-colors duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                             isActive
-                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] shadow-[0_1px_2px_rgba(0,0,0,0.14)] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
                               : 'border-[#D6D6D6] bg-transparent text-[#444444] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#B8B8B8] dark:hover:bg-[#222222]'
                           }`}
                         >
@@ -1061,17 +1015,17 @@ export default function App() {
                   </div>
                 </div>
 
-                <p className="text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-400">
+                <p className="text-[13.5px] lg:text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-400">
                   {activeModeMeta.description}
                 </p>
 
-                {/* Contextual Rule Options — only shown for the active mode */}
+                {/* Contextual Rule Options — quiet borderless tonal wells */}
                 {mode === 'equal' && (
-                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3 dark:border-[#252525] dark:bg-[#121212]">
+                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-3.5 dark:bg-[#111111]">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <label
                         htmlFor="equal-parts-input"
-                        className="text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
+                        className="text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
                       >
                         Parts
                       </label>
@@ -1083,10 +1037,10 @@ export default function App() {
                         value={equalPartsInput}
                         onChange={(e) => handleEqualPartsChange(e.target.value)}
                         onBlur={handleEqualPartsBlur}
-                        className="h-9 w-24 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
+                        className="h-10 lg:h-9 w-24 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-[16px] lg:text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
                       />
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
                       {[2, 3, 4, 5, 6, 8, 10].map((n) => (
                         <button
                           key={n}
@@ -1096,7 +1050,7 @@ export default function App() {
                             setEqualPartsInput(String(n));
                           }}
                           aria-pressed={equalParts === n}
-                          className={`h-8 min-w-[40px] rounded-md border px-2.5 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          className={`h-10 min-w-[44px] lg:h-8 lg:min-w-[40px] rounded-md border px-2.5 text-[13px] lg:text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                             equalParts === n
                               ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
                               : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#333333] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
@@ -1110,15 +1064,15 @@ export default function App() {
                 )}
 
                 {mode === 'heading' && (
-                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3.5 dark:border-[#252525] dark:bg-[#121212]">
+                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-4 dark:bg-[#111111]">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <span className="text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
+                      <span className="text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
                         Depth
                       </span>
                       <div
                         role="group"
                         aria-label="Heading level depth"
-                        className="inline-flex rounded-lg bg-[#E3E3E3] p-0.5 dark:bg-[#111111]"
+                        className="inline-flex rounded-lg bg-[#DEDEDE] p-0.5 dark:bg-[#1B1B1B]"
                       >
                         {([
                           { level: 1 as const, label: 'H1' },
@@ -1130,9 +1084,9 @@ export default function App() {
                             type="button"
                             onClick={() => setHeadingMaxLevel(opt.level)}
                             aria-pressed={headingMaxLevel === opt.level}
-                            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            className={`min-h-[36px] lg:min-h-0 rounded-md px-3 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                               headingMaxLevel === opt.level
-                                ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                                ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2E2E2E] dark:text-[#E5E5E5]'
                                 : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
                             }`}
                           >
@@ -1142,8 +1096,8 @@ export default function App() {
                       </div>
                     </div>
 
-                    <label className="flex items-center justify-between gap-4 cursor-pointer pt-1">
-                      <span className="text-[13px] text-neutral-700 dark:text-neutral-300">
+                    <label className="flex min-h-[44px] lg:min-h-0 items-center justify-between gap-4 cursor-pointer pt-0.5">
+                      <span className="text-[13.5px] lg:text-[13px] text-neutral-700 dark:text-neutral-300">
                         Group up to limit
                       </span>
                       <button
@@ -1166,11 +1120,11 @@ export default function App() {
                 )}
 
                 {mode === 'lines' && (
-                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3 dark:border-[#252525] dark:bg-[#121212]">
+                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-3.5 dark:bg-[#111111]">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <label
                         htmlFor="lines-per-chunk-input"
-                        className="text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
+                        className="text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
                       >
                         Lines per part
                       </label>
@@ -1183,10 +1137,10 @@ export default function App() {
                         value={linesInput}
                         onChange={(e) => handleLinesChange(e.target.value)}
                         onBlur={handleLinesBlur}
-                        className="h-9 w-28 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
+                        className="h-10 lg:h-9 w-28 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-[16px] lg:text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
                       />
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
                       {[10, 25, 50, 100, 250, 500].map((n) => (
                         <button
                           key={n}
@@ -1196,7 +1150,7 @@ export default function App() {
                             setLinesInput(String(n));
                           }}
                           aria-pressed={linesPerChunk === n}
-                          className={`h-8 min-w-[44px] rounded-md border px-2.5 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          className={`h-10 min-w-[48px] lg:h-8 lg:min-w-[44px] rounded-md border px-2.5 text-[13px] lg:text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                             linesPerChunk === n
                               ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
                               : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#333333] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
@@ -1210,10 +1164,10 @@ export default function App() {
                 )}
 
                 {mode === 'paragraph' && (
-                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 dark:border-[#252525] dark:bg-[#121212]">
-                    <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 dark:bg-[#111111]">
+                    <label className="flex min-h-[44px] lg:min-h-0 items-center justify-between gap-4 cursor-pointer">
                       <div className="space-y-0.5">
-                        <span className="block text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
+                        <span className="block text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
                           Group up to limit
                         </span>
                         <span className="block text-xs text-neutral-500 dark:text-neutral-400">
@@ -1240,11 +1194,11 @@ export default function App() {
                 )}
 
                 {mode === 'delimiter' && (
-                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3.5 dark:border-[#252525] dark:bg-[#121212]">
-                    <div className="space-y-2">
+                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-4 dark:bg-[#111111]">
+                    <div className="space-y-2.5">
                       <label
                         htmlFor="custom-delimiter-input"
-                        className="block text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
+                        className="block text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
                       >
                         Marker (plain text)
                       </label>
@@ -1254,15 +1208,15 @@ export default function App() {
                         value={customDelimiter}
                         onChange={(e) => setCustomDelimiter(e.target.value)}
                         placeholder="e.g. --- or ### Chapter"
-                        className="h-10 w-full rounded-lg border border-[#CFCFCF] bg-[#FBFBFB] px-3.5 font-mono text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
+                        className="h-11 lg:h-10 w-full rounded-lg border border-[#CFCFCF] bg-[#FBFBFB] px-3.5 font-mono text-[16px] lg:text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
                       />
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
                         {DELIMITER_QUICK_PICKS.map((pick) => (
                           <button
                             key={pick.label}
                             type="button"
                             onClick={() => setCustomDelimiter(pick.value)}
-                            className={`rounded-md border px-2.5 py-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            className={`min-h-[36px] lg:min-h-0 rounded-md border px-3 lg:px-2.5 py-1.5 lg:py-1 font-mono text-[12.5px] lg:text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                               customDelimiter === pick.value
                                 ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
                                 : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#3A3A3A] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
@@ -1275,21 +1229,21 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <span className="text-[13px] text-neutral-700 dark:text-neutral-300">
+                      <span className="text-[13.5px] lg:text-[13px] text-neutral-700 dark:text-neutral-300">
                         Position
                       </span>
                       <div
                         role="group"
                         aria-label="Marker placement"
-                        className="inline-flex rounded-lg bg-[#E3E3E3] p-0.5 dark:bg-[#111111]"
+                        className="inline-flex rounded-lg bg-[#DEDEDE] p-0.5 dark:bg-[#1B1B1B]"
                       >
                         <button
                           type="button"
                           onClick={() => setDelimiterPlacement('end')}
                           aria-pressed={delimiterPlacement === 'end'}
-                          className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                             delimiterPlacement === 'end'
-                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2E2E2E] dark:text-[#E5E5E5]'
                               : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
                           }`}
                         >
@@ -1299,9 +1253,9 @@ export default function App() {
                           type="button"
                           onClick={() => setDelimiterPlacement('start')}
                           aria-pressed={delimiterPlacement === 'start'}
-                          className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                             delimiterPlacement === 'start'
-                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2E2E2E] dark:text-[#E5E5E5]'
                               : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
                           }`}
                         >
@@ -1310,8 +1264,8 @@ export default function App() {
                       </div>
                     </div>
 
-                    <label className="flex items-center justify-between gap-4 cursor-pointer">
-                      <span className="text-[13px] text-neutral-700 dark:text-neutral-300">
+                    <label className="flex min-h-[44px] lg:min-h-0 items-center justify-between gap-4 cursor-pointer">
+                      <span className="text-[13.5px] lg:text-[13px] text-neutral-700 dark:text-neutral-300">
                         Group up to limit
                       </span>
                       <button
@@ -1334,21 +1288,24 @@ export default function App() {
                 )}
               </div>
             </section>
+  );
 
-            {/* Step 3 (Priority 2): AI Split & Platform Limits */}
+  const aiLimitsSection = (
             <section
               aria-labelledby="step-ai-heading"
-              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
+              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
             >
               {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 lg:py-3.5">
                 <h2
                   id="step-ai-heading"
-                  className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                  className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
                 >
-                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                    03.
-                  </span>
+                  {viewport === 'desktop' && (
+                    <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                      03.
+                    </span>
+                  )}
                   AI limits
                 </h2>
 
@@ -1356,13 +1313,13 @@ export default function App() {
                 <div
                   role="group"
                   aria-label="Size limit unit"
-                  className="inline-flex rounded-lg bg-[#E6E6E6] p-0.5 dark:bg-[#111111]"
+                  className="inline-flex rounded-lg bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
                 >
                   <button
                     type="button"
                     onClick={() => setUnit('chars')}
                     aria-pressed={unit === 'chars'}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                    className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                       unit === 'chars'
                         ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                         : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -1375,7 +1332,7 @@ export default function App() {
                     onClick={() => setUnit('bytes')}
                     aria-pressed={unit === 'bytes'}
                     aria-label="UTF-8 bytes"
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                    className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                       unit === 'bytes'
                         ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                         : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -1387,8 +1344,8 @@ export default function App() {
               </div>
 
               {/* Platform Presets + Custom Limit */}
-              <div className="p-5 space-y-3.5">
-                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              <div className="p-4 sm:p-5 space-y-4">
+                <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
                   Limit per part
                 </p>
 
@@ -1401,17 +1358,17 @@ export default function App() {
                         type="button"
                         onClick={() => handleSelectPreset(preset.limit, preset.unit)}
                         aria-pressed={isActive}
-                        className={`flex min-h-[54px] flex-col items-start justify-center rounded-lg border px-3.5 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                        className={`flex min-h-[58px] lg:min-h-[54px] flex-col items-start justify-center rounded-lg border px-3.5 py-2.5 lg:py-2 text-left transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                           isActive
                             ? 'border-[#3A3A3A] bg-[#E8E8E8] text-[#1A1A1A] dark:border-[#B8B8B8] dark:bg-[#242424] dark:text-[#EDEDED]'
                             : 'border-[#D6D6D6] bg-transparent text-[#383838] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#C2C2C2] dark:hover:bg-[#222222]'
                         }`}
                       >
-                        <span className="text-[13px] font-medium leading-tight whitespace-nowrap truncate w-full">
+                        <span className="text-[13.5px] lg:text-[13px] font-medium leading-tight whitespace-nowrap truncate w-full">
                           {preset.shortLabel}
                         </span>
                         <span
-                          className={`mt-0.5 text-xs tabular-nums leading-tight ${
+                          className={`mt-1 text-xs tabular-nums leading-tight ${
                             isActive
                               ? 'text-neutral-700 dark:text-neutral-300'
                               : 'text-neutral-500 dark:text-neutral-400'
@@ -1424,7 +1381,7 @@ export default function App() {
                   })}
 
                   {/* Custom Numeric Limit */}
-                  <div className="flex min-h-[54px] flex-col justify-center rounded-lg border border-[#D4D4D4] bg-[#FBFBFB] px-3.5 py-1.5 focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:ring-2 focus-within:ring-neutral-900/10 dark:focus-within:ring-white/15 dark:border-neutral-700/80 dark:bg-[#0F0F0F]">
+                  <div className="flex min-h-[58px] lg:min-h-[54px] flex-col justify-center rounded-lg border border-[#D4D4D4] bg-[#FBFBFB] px-3.5 py-2 lg:py-1.5 focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:ring-2 focus-within:ring-neutral-900/10 dark:focus-within:ring-white/15 dark:border-neutral-700/80 dark:bg-[#0F0F0F]">
                     <label
                       htmlFor="custom-limit-input"
                       className="text-xs text-neutral-500 dark:text-neutral-400 leading-tight"
@@ -1440,27 +1397,27 @@ export default function App() {
                       value={limitInput}
                       onChange={handleLimitInputChange}
                       onBlur={handleLimitInputBlur}
-                      className="mt-0.5 w-full bg-transparent text-sm font-semibold tabular-nums text-neutral-900 focus:outline-none dark:text-neutral-100"
+                      className="mt-0.5 w-full bg-transparent text-[16px] lg:text-sm font-semibold tabular-nums text-neutral-900 focus:outline-none dark:text-neutral-100"
                     />
                   </div>
                 </div>
 
                 {limitControlsNote && (
-                  <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  <p className="text-[12.5px] lg:text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
                     Follows your rule first; flags parts over limit.
                   </p>
                 )}
               </div>
 
               {/* Formatting Helpers */}
-              <div className="p-5 space-y-4">
-                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              <div className="p-4 sm:p-5 space-y-5">
+                <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
                   Formatting
                 </p>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-0.5">
-                    <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
+                    <span className="block text-[14px] lg:text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
                       Overlap
                     </span>
                     <span className="block text-xs text-neutral-500 dark:text-neutral-400">
@@ -1470,7 +1427,7 @@ export default function App() {
                   <div
                     role="group"
                     aria-label="Context overlap characters"
-                    className="inline-flex rounded-lg bg-[#E6E6E6] p-0.5 dark:bg-[#111111]"
+                    className="inline-flex rounded-lg bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
                   >
                     {OVERLAP_OPTIONS.map((opt) => (
                       <button
@@ -1478,7 +1435,7 @@ export default function App() {
                         type="button"
                         onClick={() => setOverlapChars(opt.value)}
                         aria-pressed={overlapChars === opt.value}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                        className={`min-h-[36px] lg:min-h-0 rounded-md px-3 lg:px-2.5 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
                           overlapChars === opt.value
                             ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
                             : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
@@ -1490,46 +1447,46 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Split Top-Line Header (Tick marks + File name + Per-split name) */}
-                <div className="space-y-3 rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-3.5 dark:border-[#252525] dark:bg-[#121212]">
-                  <label className="flex items-start gap-2.5 cursor-pointer">
+                {/* Split Top-Line Header — quiet borderless tonal well */}
+                <div className="space-y-3 rounded-lg bg-[#EAEAEA]/70 p-4 dark:bg-[#111111]">
+                  <label className="flex min-h-[44px] lg:min-h-0 items-start gap-3 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={includeFileHeader}
                       onChange={(e) => setIncludeFileHeader(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
+                      className="mt-1 h-[18px] w-[18px] lg:h-4 lg:w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
                     />
                     <span className="space-y-0.5">
-                      <span className="block text-[13.5px] font-medium leading-tight text-[#1F1F1F] dark:text-[#DFDFDF]">
+                      <span className="block text-[14px] lg:text-[13.5px] font-medium leading-tight text-[#1F1F1F] dark:text-[#DFDFDF]">
                         Wait-for-next header
                       </span>
-                      <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                      <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
                         Adds total parts and wait note on the first line of each split.
                       </span>
                     </span>
                   </label>
 
-                  <label className="flex items-center gap-2.5 pl-6 cursor-pointer">
+                  <label className="flex min-h-[40px] lg:min-h-0 items-center gap-3 pl-7 lg:pl-6 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={includeFileNameInHeader}
                       onChange={(e) => setIncludeFileNameInHeader(e.target.checked)}
-                      className="h-4 w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
+                      className="h-[18px] w-[18px] lg:h-4 lg:w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
                     />
-                    <span className="text-[13px] text-[#333333] dark:text-[#C8C8C8]">
+                    <span className="text-[13.5px] lg:text-[13px] text-[#333333] dark:text-[#C8C8C8]">
                       Include file name
                     </span>
                     {includeFileNameInHeader && !sourceFileName.trim() && (
                       <span className="text-xs text-[#7A592A] dark:text-[#CFA974]">
-                        (enter in 01. Source)
+                        (enter in Source)
                       </span>
                     )}
                   </label>
 
-                  <div className="flex flex-col gap-1.5 pl-6 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-col gap-2 pl-7 lg:pl-6 sm:flex-row sm:items-center sm:justify-between">
                     <label
                       htmlFor="split-name-input"
-                      className="shrink-0 text-[13px] text-[#333333] dark:text-[#C8C8C8] whitespace-nowrap"
+                      className="shrink-0 text-[13.5px] lg:text-[13px] text-[#333333] dark:text-[#C8C8C8] whitespace-nowrap"
                     >
                       Split name
                     </label>
@@ -1540,10 +1497,10 @@ export default function App() {
                       onChange={(e) => setSplitNamePattern(e.target.value)}
                       placeholder="Part"
                       spellCheck={false}
-                      className="h-8 w-full sm:w-56 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-2.5 font-mono text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
+                      className="h-10 lg:h-8 w-full sm:w-52 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 lg:px-2.5 font-mono text-[16px] lg:text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
                     />
                   </div>
-                  <p className="pl-6 text-[11.5px] text-neutral-500 dark:text-neutral-400">
+                  <p className="pl-7 lg:pl-6 text-[11.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
                     Label like <code className="font-mono">Section</code> or pattern using{' '}
                     <code className="font-mono">{'{base}'}</code>,{' '}
                     <code className="font-mono">{'{name}'}</code>,{' '}
@@ -1552,9 +1509,9 @@ export default function App() {
                   </p>
                 </div>
 
-                <label className="flex items-start justify-between gap-5 cursor-pointer">
+                <label className="flex min-h-[44px] lg:min-h-0 items-start justify-between gap-5 cursor-pointer">
                   <div className="space-y-0.5">
-                    <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
+                    <span className="block text-[14px] lg:text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
                       Part headers
                     </span>
                     <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
@@ -1566,7 +1523,7 @@ export default function App() {
                     role="switch"
                     aria-checked={addChatWrapper}
                     onClick={() => setAddChatWrapper((prev) => !prev)}
-                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
+                    className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
                       addChatWrapper ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
                     }`}
                   >
@@ -1579,12 +1536,12 @@ export default function App() {
                 </label>
 
                 <label
-                  className={`flex items-start justify-between gap-5 ${
+                  className={`flex min-h-[44px] lg:min-h-0 items-start justify-between gap-5 ${
                     fenceModeAvailable ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
                   }`}
                 >
                   <div className="space-y-0.5">
-                    <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
+                    <span className="block text-[14px] lg:text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
                       Repair code fences
                     </span>
                     <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
@@ -1597,7 +1554,7 @@ export default function App() {
                     disabled={!fenceModeAvailable}
                     aria-checked={fenceModeAvailable && autoRepairFences}
                     onClick={() => setAutoRepairFences((prev) => !prev)}
-                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
+                    className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
                       fenceModeAvailable && autoRepairFences
                         ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]'
                         : 'bg-neutral-300 dark:bg-neutral-700'
@@ -1612,23 +1569,25 @@ export default function App() {
                 </label>
               </div>
             </section>
-          </div>
+  );
 
-          {/* RIGHT COLUMN: 04. Ready-to-copy Segments */}
-          <section aria-labelledby="step-output-heading" className="lg:col-span-6 space-y-4">
+  const segmentsSection = (
+          <section aria-labelledby="step-output-heading" className="space-y-4">
             {/* Stable Output Header */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between min-h-[48px]">
               <div className="min-w-0">
                 <h2
                   id="step-output-heading"
-                  className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                  className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
                 >
-                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                    04.
-                  </span>
+                  {viewport === 'desktop' && (
+                    <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                      04.
+                    </span>
+                  )}
                   Segments
                 </h2>
-                <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
+                <p className="mt-0.5 text-[12.5px] lg:text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
                   {totalChunks === 0
                     ? 'Empty'
                     : `${totalChunks} ${totalChunks === 1 ? 'part' : 'parts'} · ${copiedCount} copied`}
@@ -1640,16 +1599,16 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleToggleCollapseAll}
-                    className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                    className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 lg:px-3 text-[13px] lg:text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
                   >
                     {allCollapsed ? (
                       <>
-                        <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <ChevronsUpDown className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                         <span>Expand</span>
                       </>
                     ) : (
                       <>
-                        <ChevronsDownUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <ChevronsDownUp className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                         <span>Collapse</span>
                       </>
                     )}
@@ -1660,9 +1619,9 @@ export default function App() {
                     onClick={handleDownloadAll}
                     title="Download all parts"
                     aria-label="Download all parts as text file"
-                    className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                    className="inline-flex h-10 w-10 lg:h-9 lg:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
                   >
-                    <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <Download className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                   </button>
 
                   {copiedCount > 0 && !allCopied && (
@@ -1673,9 +1632,9 @@ export default function App() {
                         setRecentlyCopiedIndex(null);
                         setLiveAnnouncement('Reset copied progress.');
                       }}
-                      className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                      className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 lg:px-3 text-[13px] lg:text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
                     >
-                      <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <RotateCcw className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                       <span>Reset</span>
                     </button>
                   )}
@@ -1683,20 +1642,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCopyNextUncopied}
-                    className={`inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 ${
+                    className={`inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] lg:text-xs font-semibold transition-colors duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 ${
                       allCopied
                         ? 'bg-[#2F5243] text-[#F4F7F5] hover:bg-[#264336] dark:bg-[#2E4F40] dark:text-[#EEF4F1] dark:hover:bg-[#38604E]'
-                        : 'bg-[#262626] text-[#F5F5F5] shadow-[0_1px_2px_rgba(0,0,0,0.16)] hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E3E3E3]'
+                        : 'bg-[#262626] text-[#F5F5F5] hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E3E3E3]'
                     }`}
                   >
                     {allCopied ? (
                       <>
-                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <Check className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                         <span>Reset</span>
                       </>
                     ) : (
                       <>
-                        <CopyCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <CopyCheck className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                         <span>Copy next ({nextUncopiedPart})</span>
                       </>
                     )}
@@ -1708,7 +1667,7 @@ export default function App() {
             {/* Calm Zero-Data-Loss Verification Line */}
             {totalChunks > 0 && (
               <div
-                className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border px-5 py-3 text-[13px] ${
+                className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border px-4 sm:px-5 py-3 text-[13px] ${
                   splitResult.isLossless
                     ? 'border-[#C2D0C8] bg-[#EDF2EF] text-[#223B30] dark:border-[#2A3B33] dark:bg-[#141C18] dark:text-[#BBD3C7]'
                     : 'border-[#DEC4C4] bg-[#FAF2F2] text-[#5C2424] dark:border-[#4A2B2B] dark:bg-[#1F1313] dark:text-[#E6B2B2]'
@@ -1761,12 +1720,12 @@ export default function App() {
 
             {/* Empty State or Spacious Segment List */}
             {totalChunks === 0 ? (
-              <div className="flex min-h-[380px] flex-col items-center justify-center rounded-xl border border-dashed border-[#C9C9C9] bg-[#F5F5F5] px-6 py-14 text-center dark:border-[#2E2E2E] dark:bg-[#161616]">
+              <div className="flex min-h-[280px] lg:min-h-[380px] flex-col items-center justify-center rounded-xl border border-dashed border-[#C9C9C9] bg-[#F5F5F5] px-6 py-12 lg:py-14 text-center dark:border-[#2E2E2E] dark:bg-[#161616]">
                 <FileText
                   className="h-9 w-9 text-neutral-300 dark:text-neutral-600 mb-3.5"
                   aria-hidden="true"
                 />
-                <h3 className="text-base font-semibold text-[#1F1F1F] dark:text-[#DFDFDF]">
+                <h3 className="text-[16px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF]">
                   No segments yet
                 </h3>
                 <p className="mt-1.5 max-w-sm text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
@@ -1776,7 +1735,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleLoadSample}
-                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#262626] px-4 text-xs font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E2E2E2]"
+                    className="inline-flex h-11 lg:h-10 items-center gap-2 rounded-lg bg-[#262626] px-4.5 lg:px-4 text-[13.5px] lg:text-xs font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E2E2E2]"
                   >
                     <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Load sample</span>
@@ -1784,7 +1743,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-4 text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1D1D1D] dark:text-[#D0D0D0] dark:hover:bg-[#262626]"
+                    className="inline-flex h-11 lg:h-10 items-center gap-2 rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-4.5 lg:px-4 text-[13.5px] lg:text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1D1D1D] dark:text-[#D0D0D0] dark:hover:bg-[#262626]"
                   >
                     <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Upload file</span>
@@ -1817,7 +1776,7 @@ export default function App() {
                       onClick={() =>
                         setVisibleCount((prev) => Math.min(totalChunks, prev + VISIBLE_INCREMENT))
                       }
-                      className="inline-flex h-10 items-center rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-5 text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1A1A1A] dark:text-[#D0D0D0] dark:hover:bg-[#242424]"
+                      className="inline-flex h-11 lg:h-10 items-center rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-5 text-[13.5px] lg:text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1A1A1A] dark:text-[#D0D0D0] dark:hover:bg-[#242424]"
                     >
                       Show more ({totalChunks - visibleCount} left)
                     </button>
@@ -1826,24 +1785,296 @@ export default function App() {
               </div>
             )}
           </section>
-        </div>
-      </main>
+  );
 
-      {/* Editorial Guide & FAQ */}
-      <GuideAndFaq />
+  return (
+    <div className="min-h-screen bg-[#ECECEC] text-[#1F1F1F] transition-colors duration-150 dark:bg-[#101010] dark:text-[#E0E0E0]">
+      {/* Screen-reader status announcer */}
+      <div aria-live="polite" className="sr-only">
+        {liveAnnouncement}
+      </div>
 
-      {/* Minimal Footer */}
-      <footer className="border-t border-[#D6D6D6] dark:border-[#262626]">
-        <div className="mx-auto flex max-w-[1360px] flex-col gap-2 px-5 py-7 text-xs text-neutral-500 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10 dark:text-neutral-400">
-          <span>ChunkStudio — Lossless text splitter</span>
-          <a
-            href="#workspace"
-            className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap"
+      {viewport === 'mobile' && (
+        <div className="flex min-h-[100svh] flex-col">
+          {/* Compact 52px Mobile App Bar (52 + 58 bottom bar = 110px = 13.5% on 812px phone, <= 15% cap) */}
+          <header className="sticky top-0 z-30 border-b border-[#DCDCDC] bg-[#ECECEC]/92 backdrop-blur-md pt-[env(safe-area-inset-top)] dark:border-[#242424] dark:bg-[#101010]/92">
+            <div className="flex h-[52px] items-center justify-between gap-3 px-4">
+              <button
+                type="button"
+                onClick={() => handleSelectTab('source')}
+                className="inline-flex min-h-[44px] items-center gap-2.5 rounded-lg text-[17px] font-bold tracking-tight text-[#171717] dark:text-[#EAEAEA] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
+              >
+                <BrandIcon className="h-7 w-7" />
+                <span>ChunkStudio</span>
+              </button>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setUpdateModalOpen(true)}
+                  aria-label="Check for updates"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#3A3A3A] transition-colors hover:bg-[#E0E0E0]/70 active:scale-[0.96] dark:text-[#CFCFCF] dark:hover:bg-[#222222]"
+                >
+                  <ArrowDownToLine className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleTheme}
+                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#3A3A3A] transition-colors hover:bg-[#E0E0E0]/70 active:scale-[0.96] dark:text-[#CFCFCF] dark:hover:bg-[#222222]"
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Moon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Single-pane focused mobile view with generous breathing room */}
+          <main
+            id="workspace"
+            className="mx-auto w-full max-w-lg flex-1 px-4 pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom))]"
           >
-            Top
-          </a>
+            {activeTab === 'source' && sourceSection}
+            {activeTab === 'rules' && (
+              <div className="space-y-5">
+                {splitRulesSection}
+                {aiLimitsSection}
+                {totalChunks > 0 && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] px-4 py-3.5 dark:border-[#262626] dark:bg-[#161616]">
+                    <span className="text-[13px] font-medium text-neutral-700 tabular-nums dark:text-neutral-300">
+                      {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ·{' '}
+                      {splitResult.isLossless ? 'Verified' : 'Check failed'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('parts')}
+                      className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#262626] px-4 text-[13px] font-semibold text-[#F4F4F4] active:scale-[0.97] whitespace-nowrap shrink-0 dark:bg-[#D4D4D4] dark:text-[#141414]"
+                    >
+                      <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Parts</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {activeTab === 'parts' && segmentsSection}
+            {activeTab === 'guide' && <GuideAndFaq compact />}
+          </main>
+
+          <MobileNavBar
+            activeTab={activeTab}
+            onSelectTab={handleSelectTab}
+            partsCount={totalChunks}
+            hasIssue={hasSegmentIssue}
+          />
         </div>
-      </footer>
+      )}
+
+      {viewport === 'tablet' && (
+        <div className="flex min-h-[100svh]">
+          <TabletSidebar
+            activeTab={activeTab}
+            onSelectTab={handleSelectTab}
+            partsCount={totalChunks}
+            hasIssue={hasSegmentIssue}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onOpenUpdates={() => setUpdateModalOpen(true)}
+          />
+
+          <main
+            id="workspace"
+            className="min-w-0 flex-1 px-6 py-6 pr-[max(1.5rem,env(safe-area-inset-right))]"
+          >
+            <div className="mx-auto max-w-[1040px]">
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[#DCDCDC] pb-4 dark:border-[#242424]">
+                <h1 className="text-[22px] font-semibold tracking-tight text-[#1A1A1A] dark:text-[#EAEAEA]">
+                  {activeTab === 'source'
+                    ? 'Split workspace'
+                    : activeTab === 'rules'
+                    ? 'Rules & limits'
+                    : activeTab === 'parts'
+                    ? 'Segments'
+                    : 'Guide & FAQ'}
+                </h1>
+                <div className="flex items-center gap-3 text-[12.5px] text-neutral-500 tabular-nums dark:text-neutral-400">
+                  <span>
+                    {activeModeMeta.label} · {maxLimit.toLocaleString()} {unit === 'bytes' ? 'bytes' : 'chars'}
+                  </span>
+                  {activeTab === 'source' && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('rules')}
+                      className="inline-flex h-9 items-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#2A2A2A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#D4D4D4] dark:hover:bg-[#242424]"
+                    >
+                      Adjust rules
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {activeTab === 'source' && (
+                <div className="grid grid-cols-1 min-[900px]:grid-cols-12 items-start gap-6">
+                  <div className="min-[900px]:col-span-6 min-w-0">{sourceSection}</div>
+                  <div className="min-[900px]:col-span-6 min-w-0">{segmentsSection}</div>
+                </div>
+              )}
+
+              {activeTab === 'rules' && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 min-[840px]:grid-cols-12 items-start gap-6">
+                    <div className="min-[840px]:col-span-6 min-w-0">{splitRulesSection}</div>
+                    <div className="min-[840px]:col-span-6 min-w-0">{aiLimitsSection}</div>
+                  </div>
+                  {totalChunks > 0 && (
+                    <div className="flex items-center justify-between gap-4 rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] px-5 py-3.5 text-[13.5px] dark:border-[#262626] dark:bg-[#161616]">
+                      <span className="inline-flex items-center gap-2 font-medium text-[#1F1F1F] tabular-nums dark:text-[#DFDFDF]">
+                        {splitResult.isLossless ? (
+                          <CheckCircle2 className="h-4 w-4 text-[#37614E] dark:text-[#78B097]" aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle className="h-4 w-4 text-[#8C3B3B] dark:text-[#DC9494]" aria-hidden="true" />
+                        )}
+                        {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ·{' '}
+                        {splitResult.isLossless ? 'Lossless verified' : 'Check failed'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab('parts')}
+                        className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#262626] px-4 text-[13px] font-semibold text-[#F4F4F4] hover:bg-[#383838] active:scale-[0.97] whitespace-nowrap shrink-0 dark:bg-[#D4D4D4] dark:text-[#141414]"
+                      >
+                        <span>Open segments</span>
+                        <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'parts' && <div className="mx-auto max-w-3xl">{segmentsSection}</div>}
+              {activeTab === 'guide' && <GuideAndFaq compact />}
+            </div>
+          </main>
+        </div>
+      )}
+
+      {viewport === 'desktop' && (
+        <>
+          {/* Top Bar Contract: Wordmark — 3 clean links — 1 action */}
+          <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/97 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-[#242424] dark:bg-[#101010]/97 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
+            <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-5 sm:px-8 lg:px-10">
+              <a
+                href="#workspace"
+                className="inline-flex items-center gap-2.5 text-[19px] font-bold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap shrink-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
+              >
+                <BrandIcon className="h-6 w-6" />
+                <span>ChunkStudio</span>
+              </a>
+
+              <nav
+                aria-label="Primary navigation"
+                className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-600 dark:text-neutral-400"
+              >
+                <a
+                  href="#workspace"
+                  className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Workspace
+                </a>
+                <a
+                  href="#how-it-works"
+                  className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Guide
+                </a>
+                <a
+                  href="#faq"
+                  className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  FAQ
+                </a>
+              </nav>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setUpdateModalOpen(true)}
+                  aria-label="Check for updates"
+                  title="Check for updates"
+                  className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                >
+                  <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleTheme}
+                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 text-xs font-medium text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                >
+                  {theme === 'dark' ? (
+                    <>
+                      <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Light</span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Dark</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Main Studio Area */}
+          <main id="workspace" className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-8 sm:pt-10 pb-16">
+            <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+              <div className="max-w-2xl">
+                <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18] text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]">
+                  Lossless text splitter
+                </h1>
+                <p className="mt-2 text-[15px] leading-[1.6] text-neutral-600 dark:text-neutral-400">
+                  Split files, code, and scripts cleanly—then fit AI or TTS limits.
+                </p>
+              </div>
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap pb-1">
+                Local only
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+              <div className="lg:col-span-6 space-y-6">
+                {sourceSection}
+                {splitRulesSection}
+                {aiLimitsSection}
+              </div>
+              <div className="lg:col-span-6">{segmentsSection}</div>
+            </div>
+          </main>
+
+          {/* Editorial Guide & FAQ */}
+          <GuideAndFaq />
+
+          {/* Minimal Footer */}
+          <footer className="border-t border-[#D6D6D6] dark:border-[#262626]">
+            <div className="mx-auto flex max-w-[1360px] flex-col gap-2 px-5 py-7 text-xs text-neutral-500 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10 dark:text-neutral-400">
+              <span>ChunkStudio — Lossless text splitter</span>
+              <a
+                href="#workspace"
+                className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap"
+              >
+                Top
+              </a>
+            </div>
+          </footer>
+        </>
+      )}
+
       <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />
     </div>
   );
