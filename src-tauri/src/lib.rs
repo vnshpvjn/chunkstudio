@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+#[cfg(desktop)]
 #[derive(Serialize)]
 struct NativeUpdateCheck {
     configured: bool,

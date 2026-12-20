@@ -603,16 +603,10 @@ jobs:
             }
             let gradle = fs.readFileSync(gradlePath, 'utf8');
             if (!gradle.includes('keystore.properties')) {
-              const imports = [
-                'import java.util.Properties',
-                'import java.io.FileInputStream',
-                '',
-              ].join('\n');
-              gradle = imports + gradle;
               const signingBlock = [
                 '    val csKeystoreFile = rootProject.file(\"keystore.properties\")',
-                '    val csKeystoreProps = Properties()',
-                '    if (csKeystoreFile.exists()) { csKeystoreProps.load(FileInputStream(csKeystoreFile)) }',
+                '    val csKeystoreProps = java.util.Properties()',
+                '    if (csKeystoreFile.exists()) { csKeystoreProps.load(java.io.FileInputStream(csKeystoreFile)) }',
                 '    signingConfigs {',
                 '        create(\"release\") {',
                 '            if (csKeystoreFile.exists()) {',
