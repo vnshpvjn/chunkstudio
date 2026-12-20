@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ChunkStudio
+GenericName=Lossless Text Splitter
+Comment=Split long text, Markdown, code, and scripts with zero data loss
+Exec=chunkstudio
+Icon=chunkstudio
+Terminal=false
+Categories=Utility;TextTools;
+Keywords=text;split;chunk;markdown;code;tts;script;
+StartupWMClass=chunkstudio

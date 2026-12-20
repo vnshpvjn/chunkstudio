@@ -1,0 +1,55 @@
+# Maintainer: ChunkStudio <maintainers@chunkstudio.io>
+pkgname=chunkstudio
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Lossless text, Markdown, code, and script splitter built with Tauri and Rust'
+arch=('x86_64')
+url='https://github.com/OWNER/REPO'
+license=('MIT')
+depends=(
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libappindicator-gtk3'
+  'librsvg'
+  'libsoup3'
+  'openssl'
+  'webkit2gtk-4.1'
+)
+makedepends=(
+  'cargo'
+  'nodejs'
+  'npm'
+  'patchelf'
+  'rust'
+)
+options=('!lto')
+
+# Builds from the local repository checkout (two directories above packaging/arch/)
+_repo_root="$(cd "${startdir}/../.." && pwd)"
+
+prepare() {
+  cd "$_repo_root"
+  if [[ -f package-lock.json ]]; then
+    npm ci --no-audit --no-fund
+  else
+    npm install --no-audit --no-fund
+  fi
+}
+
+build() {
+  cd "$_repo_root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  npx --yes @tauri-apps/cli@^2 build --no-bundle
+}
+
+package() {
+  install -Dm755 "${srcdir}/target/release/chunkstudio" "${pkgdir}/usr/bin/chunkstudio"
+  install -Dm644 "${startdir}/chunkstudio.desktop" "${pkgdir}/usr/share/applications/chunkstudio.desktop"
+  install -Dm644 "${_repo_root}/src-tauri/icons/32x32.png" "${pkgdir}/usr/share/icons/hicolor/32x32/apps/chunkstudio.png"
+  install -Dm644 "${_repo_root}/src-tauri/icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/chunkstudio.png"
+  install -Dm644 "${_repo_root}/src-tauri/icons/128x128@2x.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/chunkstudio.png"
+  install -Dm644 "${_repo_root}/src-tauri/icons/icon.png" "${pkgdir}/usr/share/icons/hicolor/512x512/apps/chunkstudio.png"
+}

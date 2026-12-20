@@ -1,0 +1,311 @@
+name: Build & Release Desktop (Windows 11 + Arch Linux)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths:
+      - 'src/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
+      - 'src-tauri/**'
+      - 'packaging/**'
+      - '.github/workflows/release-desktop.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (e.g. 1.0.1)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────────
+  # 1. Windows 11 Installer (.exe NSIS + .msi)
+  # ──────────────────────────────────────────────────────────────────────────
+  build-windows:
+    name: Windows 11 (x64 NSIS & MSI)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.version }}"
+          if (-not $raw -and "${{ github.ref_type }}" -eq "tag") {
+            $raw = "${{ github.ref_name }}".TrimStart("v")
+          }
+          if (-not $raw) {
+            $conf = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
+            $raw = $conf.version
+          }
+          echo "value=$raw" >> $env:GITHUB_OUTPUT
+
+          # Sync version across Tauri config & Cargo.toml when overridden/tagged
+          $conf = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
+          $conf.version = $raw
+          $conf | ConvertTo-Json -Depth 10 | Set-Content src-tauri/tauri.conf.json
+
+          (Get-Content src-tauri/Cargo.toml) -replace '^version = ".*"', "version = `"$raw`"" |
+            Set-Content src-tauri/Cargo.toml
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install web dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci --no-audit --no-fund
+          } else {
+            npm install --no-audit --no-fund
+          }
+
+      - name: Build Tauri Windows installers
+        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi
+
+      - name: Stage Windows artifacts and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe dist-windows/
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi dist-windows/
+          Get-ChildItem dist-windows -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content dist-windows/SHA256SUMS-windows.txt
+          Get-Content dist-windows/SHA256SUMS-windows.txt
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkstudio-windows-x64
+          path: dist-windows/*
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 2. Universal Linux Packages (.AppImage, .deb, .rpm)
+  # ──────────────────────────────────────────────────────────────────────────
+  build-linux:
+    name: Linux Universal (AppImage, DEB, RPM)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          RAW="${{ github.event.inputs.version }}"
+          if [ -z "$RAW" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$RAW" ]; then
+            RAW="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          echo "value=$RAW" >> "$GITHUB_OUTPUT"
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+            c.version = process.argv[1];
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+          " "$RAW"
+          sed -i "s/^version = \".*\"/version = \"$RAW\"/" src-tauri/Cargo.toml
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            rpm
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install web dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build Tauri Linux bundles
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: npx --yes @tauri-apps/cli@^2 build --bundles appimage,deb,rpm
+
+      - name: Stage Linux artifacts and checksums
+        run: |
+          mkdir -p dist-linux
+          cp src-tauri/target/release/bundle/appimage/*.AppImage dist-linux/
+          cp src-tauri/target/release/bundle/deb/*.deb dist-linux/
+          cp src-tauri/target/release/bundle/rpm/*.rpm dist-linux/
+          (cd dist-linux && sha256sum * > SHA256SUMS-linux.txt)
+          cat dist-linux/SHA256SUMS-linux.txt
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkstudio-linux-x64
+          path: dist-linux/*
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 3. Native Arch Linux Package (.pkg.tar.zst via real makepkg)
+  # ──────────────────────────────────────────────────────────────────────────
+  build-arch:
+    name: Arch Linux (x86_64 .pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            git \
+            cairo \
+            gdk-pixbuf2 \
+            glib2 \
+            gtk3 \
+            hicolor-icon-theme \
+            libappindicator-gtk3 \
+            librsvg \
+            libsoup3 \
+            nodejs \
+            npm \
+            openssl \
+            patchelf \
+            rust \
+            webkit2gtk-4.1
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync package version
+        run: |
+          RAW="${{ github.event.inputs.version }}"
+          if [ -z "$RAW" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$RAW" ]; then
+            RAW="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          sed -i "s/^pkgver=.*/pkgver=$RAW/" packaging/arch/PKGBUILD
+          sed -i "s/^version = \".*\"/version = \"$RAW\"/" src-tauri/Cargo.toml
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+            c.version = process.argv[1];
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(c, null, 2) + '\n');
+          " "$RAW"
+
+      - name: Build native Arch package with makepkg
+        run: |
+          useradd -m -s /bin/bash builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su - builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg -f --noconfirm --cleanbuild"
+
+      - name: Stage Arch Linux package and checksums
+        run: |
+          mkdir -p dist-arch
+          cp packaging/arch/*.pkg.tar.zst dist-arch/
+          (cd dist-arch && sha256sum * > SHA256SUMS-arch.txt)
+          cat dist-arch/SHA256SUMS-arch.txt
+
+      - name: Upload Arch Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkstudio-arch-x86_64
+          path: dist-arch/*
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 4. Publish GitHub Release on version tags (v*)
+  # ──────────────────────────────────────────────────────────────────────────
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-arch]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Combine SHA-256 checksums
+        run: |
+          rm -f release-assets/SHA256SUMS*.txt
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          body: |
+            ## ChunkStudio Desktop Release (${{ github.ref_name }})
+
+            Built with **Rust + Tauri v2** — fast, lightweight, and 100% local.
+
+            ### Windows 11
+            - **NSIS installer (`*-setup.exe`)** — recommended per-user installer.
+            - **MSI installer (`*.msi`)** — standard Windows installer.
+
+            ### Arch Linux
+            - **Native pacman package (`*.pkg.tar.zst`)**:
+              ```bash
+              sudo pacman -U chunkstudio-*.pkg.tar.zst
+              ```
+            - Or run the portable **AppImage** without installing:
+              ```bash
+              chmod +x ChunkStudio_*.AppImage && ./ChunkStudio_*.AppImage
+              ```
+
+            ### Other Linux Distributions
+            - Debian/Ubuntu: `sudo dpkg -i ChunkStudio_*.deb`
+            - Fedora/RHEL: `sudo rpm -i ChunkStudio-*.rpm`

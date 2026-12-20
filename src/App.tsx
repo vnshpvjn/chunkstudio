@@ -1,0 +1,1541 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CopyCheck,
+  FileText,
+  Moon,
+  RotateCcw,
+  Sun,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  DELIMITER_QUICK_PICKS,
+  LIMIT_PRESETS,
+  OVERLAP_OPTIONS,
+  SAMPLE_TEXT,
+  SMART_SPLIT_MODES,
+  SPLIT_MODES,
+  STRUCTURAL_SPLIT_MODES,
+} from './data/presetsAndSamples';
+import {
+  countLinesFast,
+  countWordsFast,
+  getUtf8ByteLength,
+  splitTextLossless,
+  type BreakStrictness,
+  type DelimiterPlacement,
+  type LimitUnit,
+  type SplitChunk,
+  type SplitMode,
+} from './utils/losslessSplitter';
+import { copyToClipboard, downloadTextFile } from './utils/clipboard';
+import { SegmentCard } from './components/SegmentCard';
+import { GuideAndFaq } from './components/GuideAndFaq';
+
+const INITIAL_VISIBLE_SEGMENTS = 30;
+const VISIBLE_INCREMENT = 30;
+const THEME_STORAGE_KEY = 'chunkstudio_theme';
+const FONT_STORAGE_KEY = 'chunkstudio_reading_font';
+const SUPPORTED_EXTENSIONS = '.txt,.md,.markdown,.py,.ts,.tsx,.js,.jsx,.json,.srt,.vtt,.csv,.log';
+
+function getInitialTheme(): 'light' | 'dark' {
+  if (typeof window === 'undefined') return 'light';
+  const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+  if (stored === 'light' || stored === 'dark') return stored;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function getInitialFont(): 'mono' | 'sans' {
+  if (typeof window === 'undefined') return 'mono';
+  const stored = window.localStorage.getItem(FONT_STORAGE_KEY);
+  return stored === 'sans' || stored === 'mono' ? stored : 'mono';
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
+  const [readingFont, setReadingFont] = useState<'mono' | 'sans'>(getInitialFont);
+
+  // Source text & debounced mirror for low-CPU typing on 250k+ char docs
+  const [sourceText, setSourceText] = useState<string>(SAMPLE_TEXT);
+  const [debouncedText, setDebouncedText] = useState<string>(SAMPLE_TEXT);
+  const [sourceFileName, setSourceFileName] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  // Split configuration
+  const [mode, setMode] = useState<SplitMode>('all');
+  const [unit, setUnit] = useState<LimitUnit>('chars');
+  const [maxLimit, setMaxLimit] = useState<number>(1200);
+  const [limitInput, setLimitInput] = useState<string>('1200');
+  const [customDelimiter, setCustomDelimiter] = useState<string>('---');
+  const [delimiterPlacement, setDelimiterPlacement] = useState<DelimiterPlacement>('end');
+  const [packToLimit, setPackToLimit] = useState<boolean>(false);
+  const [headingMaxLevel, setHeadingMaxLevel] = useState<1 | 2 | 3>(2);
+  const [equalParts, setEqualParts] = useState<number>(3);
+  const [equalPartsInput, setEqualPartsInput] = useState<string>('3');
+  const [linesPerChunk, setLinesPerChunk] = useState<number>(100);
+  const [linesInput, setLinesInput] = useState<string>('100');
+  const [overlapChars, setOverlapChars] = useState<number>(0);
+  const [breakStrictness, setBreakStrictness] = useState<BreakStrictness>('natural');
+  const [addChatWrapper, setAddChatWrapper] = useState<boolean>(false);
+  const [autoRepairFences, setAutoRepairFences] = useState<boolean>(false);
+
+  // Output UI state
+  const [copiedIndices, setCopiedIndices] = useState<Set<number>>(() => new Set());
+  const [recentlyCopiedIndex, setRecentlyCopiedIndex] = useState<number | null>(null);
+  const [collapsedIndices, setCollapsedIndices] = useState<Set<number>>(() => new Set());
+  const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_SEGMENTS);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cardRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const copyTimerRef = useRef<number | null>(null);
+  const isFirstDebounceRef = useRef(true);
+
+  // Sync Tailwind v4 class-based dark mode on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FONT_STORAGE_KEY, readingFont);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [readingFont]);
+
+  // Debounce text updates by 200ms so typing stays responsive even on massive pastes
+  useEffect(() => {
+    if (isFirstDebounceRef.current) {
+      isFirstDebounceRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedText(sourceText);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [sourceText]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const splitResult = useMemo(() => {
+    return splitTextLossless(debouncedText, {
+      maxLimit,
+      mode,
+      unit,
+      addChatWrapper,
+      autoRepairFences,
+      customDelimiter,
+      delimiterPlacement,
+      packToLimit,
+      headingMaxLevel,
+      equalParts,
+      linesPerChunk,
+      overlapChars,
+      breakStrictness,
+    });
+  }, [
+    debouncedText,
+    maxLimit,
+    mode,
+    unit,
+    addChatWrapper,
+    autoRepairFences,
+    customDelimiter,
+    delimiterPlacement,
+    packToLimit,
+    headingMaxLevel,
+    equalParts,
+    linesPerChunk,
+    overlapChars,
+    breakStrictness,
+  ]);
+
+  const isCalculating = sourceText !== debouncedText;
+
+  const liveInputStats = useMemo(() => {
+    if (!sourceText) {
+      return { chars: 0, bytes: 0, words: 0, lines: 0 };
+    }
+    if (sourceText === debouncedText) {
+      return {
+        chars: splitResult.originalCharCount,
+        bytes: splitResult.originalByteCount,
+        words: splitResult.originalWordCount,
+        lines: splitResult.originalLineCount,
+      };
+    }
+    return {
+      chars: sourceText.length,
+      bytes: getUtf8ByteLength(sourceText),
+      words: countWordsFast(sourceText),
+      lines: countLinesFast(sourceText),
+    };
+  }, [sourceText, debouncedText, splitResult]);
+
+  // Reset copied indicators when segment composition changes
+  useEffect(() => {
+    setCopiedIndices(new Set());
+    setRecentlyCopiedIndex(null);
+    setVisibleCount(INITIAL_VISIBLE_SEGMENTS);
+  }, [
+    debouncedText,
+    maxLimit,
+    mode,
+    unit,
+    addChatWrapper,
+    autoRepairFences,
+    customDelimiter,
+    delimiterPlacement,
+    packToLimit,
+    headingMaxLevel,
+    equalParts,
+    linesPerChunk,
+    overlapChars,
+    breakStrictness,
+  ]);
+
+  const activePresetId = useMemo(() => {
+    const match = LIMIT_PRESETS.find((p) => p.limit === maxLimit && p.unit === unit);
+    return match ? match.id : null;
+  }, [maxLimit, unit]);
+
+  const activeModeMeta = useMemo(() => {
+    return SPLIT_MODES.find((m) => m.id === mode) ?? SPLIT_MODES[0];
+  }, [mode]);
+
+  const fenceModeAvailable = mode === 'all' || mode === 'code';
+  const isSmartLimitMode =
+    mode === 'all' ||
+    mode === 'code' ||
+    mode === 'markdown' ||
+    mode === 'script' ||
+    mode === 'normal' ||
+    mode === 'structured' ||
+    mode === 'srt';
+  const isStructuralMode = !isSmartLimitMode;
+  const limitControlsNote = isStructuralMode && !packToLimit && (mode === 'paragraph' || mode === 'heading' || mode === 'delimiter' || mode === 'lines' || mode === 'equal');
+
+  const handleSelectPreset = (presetLimit: number, presetUnit: LimitUnit) => {
+    setMaxLimit(presetLimit);
+    setLimitInput(String(presetLimit));
+    setUnit(presetUnit);
+    if (mode === 'lines' || mode === 'equal') {
+      setMode('all');
+    }
+  };
+
+  const handleEqualPartsChange = (raw: string) => {
+    setEqualPartsInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= 2 && parsed <= 50) {
+      setEqualParts(parsed);
+    }
+  };
+
+  const handleEqualPartsBlur = () => {
+    const parsed = parseInt(equalPartsInput, 10);
+    const clamped = Number.isNaN(parsed) ? 2 : Math.min(50, Math.max(2, parsed));
+    setEqualParts(clamped);
+    setEqualPartsInput(String(clamped));
+  };
+
+  const handleLinesChange = (raw: string) => {
+    setLinesInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 100000) {
+      setLinesPerChunk(parsed);
+    }
+  };
+
+  const handleLinesBlur = () => {
+    const parsed = parseInt(linesInput, 10);
+    const clamped = Number.isNaN(parsed) ? 100 : Math.min(100000, Math.max(1, parsed));
+    setLinesPerChunk(clamped);
+    setLinesInput(String(clamped));
+  };
+
+  const handleLimitInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    setLimitInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= 100 && parsed <= 500000) {
+      setMaxLimit(parsed);
+    }
+  };
+
+  const handleLimitInputBlur = () => {
+    const parsed = parseInt(limitInput, 10);
+    if (Number.isNaN(parsed) || parsed < 100) {
+      setMaxLimit(100);
+      setLimitInput('100');
+    } else if (parsed > 500000) {
+      setMaxLimit(500000);
+      setLimitInput('500000');
+    } else {
+      setMaxLimit(parsed);
+      setLimitInput(String(parsed));
+    }
+  };
+
+  const applyNewSourceImmediate = useCallback((nextText: string, fileName: string | null) => {
+    setSourceText(nextText);
+    setDebouncedText(nextText);
+    setSourceFileName(fileName);
+    setUploadError(null);
+    setCollapsedIndices(new Set());
+  }, []);
+
+  const handleLoadSample = () => {
+    applyNewSourceImmediate(SAMPLE_TEXT, null);
+    setMaxLimit(1200);
+    setLimitInput('1200');
+    setUnit('chars');
+    setMode('all');
+  };
+
+  const handleClear = () => {
+    applyNewSourceImmediate('', null);
+    setCopiedIndices(new Set());
+    setRecentlyCopiedIndex(null);
+    setLiveAnnouncement('Cleared source text.');
+  };
+
+  const readFileIntoEditor = useCallback(
+    (file: File) => {
+      if (file.size > 5 * 1024 * 1024) {
+        setUploadError('File exceeds 5 MB limit.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        applyNewSourceImmediate(result, file.name);
+        setLiveAnnouncement(`Loaded ${file.name}.`);
+      };
+      reader.onerror = () => {
+        setUploadError('Unable to read file. Try pasting text instead.');
+      };
+      reader.readAsText(file);
+    },
+    [applyNewSourceImmediate]
+  );
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) readFileIntoEditor(file);
+    e.target.value = '';
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) readFileIntoEditor(file);
+  };
+
+  const markCopied = useCallback((chunkIndex: number, total: number) => {
+    setCopiedIndices((prev) => {
+      const next = new Set(prev);
+      next.add(chunkIndex);
+      return next;
+    });
+    setRecentlyCopiedIndex(chunkIndex);
+    setLiveAnnouncement(`Copied part ${chunkIndex} of ${total} to clipboard.`);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setRecentlyCopiedIndex(null);
+    }, 1800);
+  }, []);
+
+  const handleCopyChunk = useCallback(
+    async (chunk: SplitChunk) => {
+      const ok = await copyToClipboard(chunk.formattedContent);
+      if (ok) markCopied(chunk.index, chunk.total);
+    },
+    [markCopied]
+  );
+
+  const handleDownloadChunk = useCallback(
+    (chunk: SplitChunk) => {
+      const base = sourceFileName
+        ? sourceFileName.replace(/\.[^.]+$/, '')
+        : 'chunkstudio';
+      const pad = String(chunk.index).padStart(String(chunk.total).length, '0');
+      downloadTextFile(`${base}-part-${pad}-of-${chunk.total}.txt`, chunk.formattedContent);
+    },
+    [sourceFileName]
+  );
+
+  const handleCopyNextUncopied = async () => {
+    const nextChunk = splitResult.chunks.find((c) => !copiedIndices.has(c.index));
+    if (!nextChunk) {
+      setCopiedIndices(new Set());
+      setRecentlyCopiedIndex(null);
+      setLiveAnnouncement('Reset copied progress.');
+      return;
+    }
+
+    if (nextChunk.index > visibleCount) {
+      setVisibleCount(Math.min(splitResult.chunks.length, nextChunk.index + 10));
+    }
+
+    const ok = await copyToClipboard(nextChunk.formattedContent);
+    if (ok) {
+      markCopied(nextChunk.index, nextChunk.total);
+      window.requestAnimationFrame(() => {
+        const el = cardRefs.current.get(nextChunk.index);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+    }
+  };
+
+  const handleToggleCollapse = useCallback((index: number) => {
+    setCollapsedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) {
+        next.delete(index);
+      } else {
+        next.add(index);
+      }
+      return next;
+    });
+  }, []);
+
+  const allCollapsed =
+    splitResult.chunks.length > 0 && collapsedIndices.size >= splitResult.chunks.length;
+
+  const handleToggleCollapseAll = () => {
+    if (allCollapsed) {
+      setCollapsedIndices(new Set());
+    } else {
+      setCollapsedIndices(new Set(splitResult.chunks.map((c) => c.index)));
+    }
+  };
+
+  const setCardRef = useCallback((index: number) => {
+    return (el: HTMLElement | null) => {
+      if (el) {
+        cardRefs.current.set(index, el);
+      } else {
+        cardRefs.current.delete(index);
+      }
+    };
+  }, []);
+
+  const totalChunks = splitResult.chunks.length;
+  const copiedCount = copiedIndices.size;
+  const allCopied = totalChunks > 0 && copiedCount >= totalChunks;
+  const nextUncopiedPart = useMemo(() => {
+    return splitResult.chunks.find((c) => !copiedIndices.has(c.index))?.index ?? null;
+  }, [splitResult.chunks, copiedIndices]);
+
+  const visibleChunks = useMemo(() => {
+    return splitResult.chunks.slice(0, visibleCount);
+  }, [splitResult.chunks, visibleCount]);
+
+  return (
+    <div className="min-h-screen bg-[#ECECEC] text-[#1F1F1F] transition-colors duration-150 dark:bg-[#101010] dark:text-[#E0E0E0]">
+      {/* Screen-reader status announcer */}
+      <div aria-live="polite" className="sr-only">
+        {liveAnnouncement}
+      </div>
+
+      {/* Top Bar Contract: Wordmark — 3 clean links — 1 action */}
+      <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/92 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-sm dark:border-[#242424] dark:bg-[#101010]/92 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
+        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-5 sm:px-8 lg:px-10">
+          <a
+            href="#workspace"
+            className="text-[19px] font-bold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap shrink-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
+          >
+            ChunkStudio
+          </a>
+
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-600 dark:text-neutral-400"
+          >
+            <a
+              href="#workspace"
+              className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              Workspace
+            </a>
+            <a
+              href="#how-it-works"
+              className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              Guide
+            </a>
+            <a
+              href="#faq"
+              className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              FAQ
+            </a>
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-[#D4D4D4] bg-[#F6F6F6] px-3.5 text-xs font-medium text-[#3A3A3A] transition-colors duration-150 hover:bg-neutral-50 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-neutral-800"
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Light</span>
+              </>
+            ) : (
+              <>
+                <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Dark</span>
+              </>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Studio Area */}
+      <main id="workspace" className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-8 sm:pt-10 pb-16">
+        {/* Calm Page Intro */}
+        <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <div className="max-w-2xl">
+            <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18] text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]">
+              Lossless text splitter
+            </h1>
+            <p className="mt-2 text-[15px] leading-[1.6] text-neutral-600 dark:text-neutral-400">
+              Split files, code, and scripts cleanly—then fit AI or TTS limits.
+            </p>
+          </div>
+          <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap pb-1">
+            Local only
+          </p>
+        </div>
+
+        {/* Balanced, Stable 2-Column Composition */}
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+          {/* LEFT COLUMN: 01. Source Text + 02. Split Rules */}
+          <div className="lg:col-span-6 space-y-6">
+            {/* Step 1: Source Text */}
+            <section
+              aria-labelledby="step-source-heading"
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-[0_1px_4px_rgba(0,0,0,0.06)] transition-colors duration-150 dark:bg-[#1C1C1C] dark:shadow-[0_6px_20px_rgba(0,0,0,0.4)] ${
+                isDraggingFile
+                  ? 'border-neutral-900 ring-2 ring-neutral-900/15 dark:border-neutral-200 dark:ring-white/15'
+                  : 'border-[#D6D6D6] dark:border-[#2A2A2A]'
+              }`}
+            >
+              {/* Editor Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E3E3E3] bg-[#F3F3F3] px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h2
+                    id="step-source-heading"
+                    className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                  >
+                    <label htmlFor="source-textarea" className="cursor-pointer">
+                      <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                        01.
+                      </span>
+                      Source
+                    </label>
+                  </h2>
+                  {sourceFileName && (
+                    <>
+                      <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="truncate max-w-[150px] text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                        {sourceFileName}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={SUPPORTED_EXTENSIONS}
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#CFCFCF] bg-[#FAFAFA] px-3 text-xs font-semibold text-[#1F1F1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:hover:bg-neutral-800"
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Upload</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadSample}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Sample</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    disabled={!sourceText}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-neutral-600 transition-colors hover:bg-[#F9F2F2] hover:text-[#863838] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-[#231515] dark:hover:text-[#E2A1A1]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Clear</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Spacious Comfortable Textarea */}
+              <div className="relative">
+                <textarea
+                  id="source-textarea"
+                  value={sourceText}
+                  onChange={(e) => {
+                    setSourceText(e.target.value);
+                    if (sourceFileName) setSourceFileName(null);
+                    if (uploadError) setUploadError(null);
+                  }}
+                  placeholder="Paste text or drop a file (.txt, .md, .srt, .py, .ts)…"
+                  spellCheck={false}
+                  className={`block h-[300px] sm:h-[340px] w-full resize-y bg-transparent px-5 py-4 text-[14px] leading-[1.7] text-[#1A1A1A] placeholder:text-[#8A8A8A] focus:outline-none dark:text-[#E2E2E2] dark:placeholder:text-[#666666] ${
+                    readingFont === 'mono' ? 'font-mono' : 'font-sans'
+                  }`}
+                />
+                {isDraggingFile && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-neutral-100/92 text-sm font-semibold text-neutral-900 dark:bg-[#1A1A1A]/92 dark:text-neutral-100">
+                    Drop file to load
+                  </div>
+                )}
+              </div>
+
+              {uploadError && (
+                <div className="flex items-center gap-2 border-t border-[#E2D5C1] bg-[#FAF6F0] px-5 py-2.5 text-xs text-[#6B4B20] dark:border-[#3D3122] dark:bg-[#1A1510] dark:text-[#D9B88C]">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{uploadError}</span>
+                </div>
+              )}
+
+              {/* Editor Footer: Calm Unboxed Counters + Reading Font Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E3E3E3] bg-[#F3F3F3] px-5 py-2.5 dark:border-[#262626] dark:bg-[#151515]">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-neutral-600 dark:text-neutral-400 tabular-nums">
+                  <span>{liveInputStats.chars.toLocaleString()} chars</span>
+                  <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>{liveInputStats.bytes.toLocaleString()} bytes</span>
+                  <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>{liveInputStats.words.toLocaleString()} words</span>
+                  <span className="text-neutral-300 dark:text-neutral-600 hidden sm:inline" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline">{liveInputStats.lines.toLocaleString()} lines</span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`text-xs font-medium text-neutral-600 dark:text-neutral-300 transition-opacity duration-150 ${
+                      isCalculating ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                    }`}
+                  >
+                    Updating…
+                  </span>
+
+                  {/* Subtle Reading Font Comfort Switch */}
+                  <div
+                    role="group"
+                    aria-label="Text reading font"
+                    className="inline-flex rounded-md bg-[#E3E3E3] p-0.5 dark:bg-[#111111]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setReadingFont('mono')}
+                      aria-pressed={readingFont === 'mono'}
+                      className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                        readingFont === 'mono'
+                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      Mono
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReadingFont('sans')}
+                      aria-pressed={readingFont === 'sans'}
+                      className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                        readingFont === 'sans'
+                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      Sans
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Step 2 (Priority 1): File & Document Split Rules */}
+            <section
+              aria-labelledby="step-rules-heading"
+              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
+            >
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <h2
+                  id="step-rules-heading"
+                  className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                >
+                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                    02.
+                  </span>
+                  Split rules
+                </h2>
+
+                {isSmartLimitMode && (
+                  <div
+                    role="group"
+                    aria-label="Break balance preference"
+                    className="inline-flex rounded-lg bg-[#E6E6E6] p-0.5 dark:bg-[#111111]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setBreakStrictness('natural')}
+                      aria-pressed={breakStrictness === 'natural'}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                        breakStrictness === 'natural'
+                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      Natural
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBreakStrictness('tight')}
+                      aria-pressed={breakStrictness === 'tight'}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                        breakStrictness === 'tight'
+                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      Tight
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Split Modes (File-first arrangement) */}
+              <div className="p-5 space-y-4">
+                <div className="space-y-2.5">
+                  <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                    Content
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {SMART_SPLIT_MODES.map((m) => {
+                      const isActive = mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setMode(m.id)}
+                          aria-pressed={isActive}
+                          className={`min-h-[38px] rounded-lg border px-3 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            isActive
+                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] shadow-[0_1px_2px_rgba(0,0,0,0.14)] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                              : 'border-[#D6D6D6] bg-transparent text-[#444444] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#B8B8B8] dark:hover:bg-[#222222]'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                    Structure
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {STRUCTURAL_SPLIT_MODES.map((m) => {
+                      const isActive = mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setMode(m.id)}
+                          aria-pressed={isActive}
+                          className={`min-h-[38px] rounded-lg border px-3 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            isActive
+                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] shadow-[0_1px_2px_rgba(0,0,0,0.14)] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                              : 'border-[#D6D6D6] bg-transparent text-[#444444] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#B8B8B8] dark:hover:bg-[#222222]'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <p className="text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-400">
+                  {activeModeMeta.description}
+                </p>
+
+                {/* Contextual Rule Options — only shown for the active mode */}
+                {mode === 'equal' && (
+                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3 dark:border-[#252525] dark:bg-[#121212]">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label
+                        htmlFor="equal-parts-input"
+                        className="text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
+                      >
+                        Parts
+                      </label>
+                      <input
+                        id="equal-parts-input"
+                        type="number"
+                        min={2}
+                        max={50}
+                        value={equalPartsInput}
+                        onChange={(e) => handleEqualPartsChange(e.target.value)}
+                        onBlur={handleEqualPartsBlur}
+                        className="h-9 w-24 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[2, 3, 4, 5, 6, 8, 10].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => {
+                            setEqualParts(n);
+                            setEqualPartsInput(String(n));
+                          }}
+                          aria-pressed={equalParts === n}
+                          className={`h-8 min-w-[40px] rounded-md border px-2.5 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            equalParts === n
+                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                              : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#333333] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {mode === 'heading' && (
+                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3.5 dark:border-[#252525] dark:bg-[#121212]">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
+                        Depth
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Heading level depth"
+                        className="inline-flex rounded-lg bg-[#E3E3E3] p-0.5 dark:bg-[#111111]"
+                      >
+                        {([
+                          { level: 1 as const, label: 'H1' },
+                          { level: 2 as const, label: 'H1–H2' },
+                          { level: 3 as const, label: 'H1–H3' },
+                        ]).map((opt) => (
+                          <button
+                            key={opt.level}
+                            type="button"
+                            onClick={() => setHeadingMaxLevel(opt.level)}
+                            aria-pressed={headingMaxLevel === opt.level}
+                            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                              headingMaxLevel === opt.level
+                                ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                                : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-4 cursor-pointer pt-1">
+                      <span className="text-[13px] text-neutral-700 dark:text-neutral-300">
+                        Group up to limit
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={packToLimit}
+                        onClick={() => setPackToLimit((prev) => !prev)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          packToLimit ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
+                            packToLimit ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  </div>
+                )}
+
+                {mode === 'lines' && (
+                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3 dark:border-[#252525] dark:bg-[#121212]">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label
+                        htmlFor="lines-per-chunk-input"
+                        className="text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
+                      >
+                        Lines per part
+                      </label>
+                      <input
+                        id="lines-per-chunk-input"
+                        type="number"
+                        min={1}
+                        max={100000}
+                        step={10}
+                        value={linesInput}
+                        onChange={(e) => handleLinesChange(e.target.value)}
+                        onBlur={handleLinesBlur}
+                        className="h-9 w-28 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[10, 25, 50, 100, 250, 500].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => {
+                            setLinesPerChunk(n);
+                            setLinesInput(String(n));
+                          }}
+                          aria-pressed={linesPerChunk === n}
+                          className={`h-8 min-w-[44px] rounded-md border px-2.5 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            linesPerChunk === n
+                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                              : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#333333] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {mode === 'paragraph' && (
+                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 dark:border-[#252525] dark:bg-[#121212]">
+                    <label className="flex items-center justify-between gap-4 cursor-pointer">
+                      <div className="space-y-0.5">
+                        <span className="block text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
+                          Group up to limit
+                        </span>
+                        <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                          Pack consecutive paragraphs cleanly.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={packToLimit}
+                        onClick={() => setPackToLimit((prev) => !prev)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          packToLimit ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
+                            packToLimit ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  </div>
+                )}
+
+                {mode === 'delimiter' && (
+                  <div className="rounded-lg border border-[#DEDEDE] bg-[#ECECEC]/75 p-4 space-y-3.5 dark:border-[#252525] dark:bg-[#121212]">
+                    <div className="space-y-2">
+                      <label
+                        htmlFor="custom-delimiter-input"
+                        className="block text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
+                      >
+                        Marker (plain text)
+                      </label>
+                      <input
+                        id="custom-delimiter-input"
+                        type="text"
+                        value={customDelimiter}
+                        onChange={(e) => setCustomDelimiter(e.target.value)}
+                        placeholder="e.g. --- or ### Chapter"
+                        className="h-10 w-full rounded-lg border border-[#CFCFCF] bg-[#FBFBFB] px-3.5 font-mono text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {DELIMITER_QUICK_PICKS.map((pick) => (
+                          <button
+                            key={pick.label}
+                            type="button"
+                            onClick={() => setCustomDelimiter(pick.value)}
+                            className={`rounded-md border px-2.5 py-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                              customDelimiter === pick.value
+                                ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
+                                : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#3A3A3A] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
+                            }`}
+                          >
+                            {pick.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <span className="text-[13px] text-neutral-700 dark:text-neutral-300">
+                        Position
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Marker placement"
+                        className="inline-flex rounded-lg bg-[#E3E3E3] p-0.5 dark:bg-[#111111]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setDelimiterPlacement('end')}
+                          aria-pressed={delimiterPlacement === 'end'}
+                          className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            delimiterPlacement === 'end'
+                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                          }`}
+                        >
+                          End
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDelimiterPlacement('start')}
+                          aria-pressed={delimiterPlacement === 'start'}
+                          className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                            delimiterPlacement === 'start'
+                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                          }`}
+                        >
+                          Start
+                        </button>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-4 cursor-pointer">
+                      <span className="text-[13px] text-neutral-700 dark:text-neutral-300">
+                        Group up to limit
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={packToLimit}
+                        onClick={() => setPackToLimit((prev) => !prev)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          packToLimit ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
+                            packToLimit ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Step 3 (Priority 2): AI Split & Platform Limits */}
+            <section
+              aria-labelledby="step-ai-heading"
+              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
+            >
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <h2
+                  id="step-ai-heading"
+                  className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                >
+                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                    03.
+                  </span>
+                  AI limits
+                </h2>
+
+                {/* Measurement Unit Switch */}
+                <div
+                  role="group"
+                  aria-label="Size limit unit"
+                  className="inline-flex rounded-lg bg-[#E6E6E6] p-0.5 dark:bg-[#111111]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setUnit('chars')}
+                    aria-pressed={unit === 'chars'}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                      unit === 'chars'
+                        ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                        : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                    }`}
+                  >
+                    Chars
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUnit('bytes')}
+                    aria-pressed={unit === 'bytes'}
+                    aria-label="UTF-8 bytes"
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                      unit === 'bytes'
+                        ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                        : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                    }`}
+                  >
+                    Bytes
+                  </button>
+                </div>
+              </div>
+
+              {/* Platform Presets + Custom Limit */}
+              <div className="p-5 space-y-3.5">
+                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  Limit per part
+                </p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {LIMIT_PRESETS.map((preset) => {
+                    const isActive = activePresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleSelectPreset(preset.limit, preset.unit)}
+                        aria-pressed={isActive}
+                        className={`flex min-h-[54px] flex-col items-start justify-center rounded-lg border px-3.5 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          isActive
+                            ? 'border-[#3A3A3A] bg-[#E8E8E8] text-[#1A1A1A] dark:border-[#B8B8B8] dark:bg-[#242424] dark:text-[#EDEDED]'
+                            : 'border-[#D6D6D6] bg-transparent text-[#383838] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#C2C2C2] dark:hover:bg-[#222222]'
+                        }`}
+                      >
+                        <span className="text-[13px] font-medium leading-tight whitespace-nowrap truncate w-full">
+                          {preset.shortLabel}
+                        </span>
+                        <span
+                          className={`mt-0.5 text-xs tabular-nums leading-tight ${
+                            isActive
+                              ? 'text-neutral-700 dark:text-neutral-300'
+                              : 'text-neutral-500 dark:text-neutral-400'
+                          }`}
+                        >
+                          {preset.limit.toLocaleString()} {preset.unit === 'bytes' ? 'bytes' : 'chars'}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {/* Custom Numeric Limit */}
+                  <div className="flex min-h-[54px] flex-col justify-center rounded-lg border border-[#D4D4D4] bg-[#FBFBFB] px-3.5 py-1.5 focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:ring-2 focus-within:ring-neutral-900/10 dark:focus-within:ring-white/15 dark:border-neutral-700/80 dark:bg-[#0F0F0F]">
+                    <label
+                      htmlFor="custom-limit-input"
+                      className="text-xs text-neutral-500 dark:text-neutral-400 leading-tight"
+                    >
+                      Custom ({unit === 'bytes' ? 'bytes' : 'chars'})
+                    </label>
+                    <input
+                      id="custom-limit-input"
+                      type="number"
+                      min={100}
+                      max={500000}
+                      step={100}
+                      value={limitInput}
+                      onChange={handleLimitInputChange}
+                      onBlur={handleLimitInputBlur}
+                      className="mt-0.5 w-full bg-transparent text-sm font-semibold tabular-nums text-neutral-900 focus:outline-none dark:text-neutral-100"
+                    />
+                  </div>
+                </div>
+
+                {limitControlsNote && (
+                  <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                    Follows your rule first; flags parts over limit.
+                  </p>
+                )}
+              </div>
+
+              {/* Formatting Helpers */}
+              <div className="p-5 space-y-4">
+                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  Formatting
+                </p>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
+                      Overlap
+                    </span>
+                    <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                      Repeat trailing chars in next part.
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Context overlap characters"
+                    className="inline-flex rounded-lg bg-[#E6E6E6] p-0.5 dark:bg-[#111111]"
+                  >
+                    {OVERLAP_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setOverlapChars(opt.value)}
+                        aria-pressed={overlapChars === opt.value}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                          overlapChars === opt.value
+                            ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
+                            : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-start justify-between gap-5 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
+                      Part headers
+                    </span>
+                    <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      Wrap with <code className="font-mono">[START PART X/Y]</code> inside limit.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={addChatWrapper}
+                    onClick={() => setAddChatWrapper((prev) => !prev)}
+                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
+                      addChatWrapper ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
+                        addChatWrapper ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
+                      }`}
+                    />
+                  </button>
+                </label>
+
+                <label
+                  className={`flex items-start justify-between gap-5 ${
+                    fenceModeAvailable ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  <div className="space-y-0.5">
+                    <span className="block text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
+                      Repair code fences
+                    </span>
+                    <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      Reopen split <code className="font-mono">```</code> blocks in copied output.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    disabled={!fenceModeAvailable}
+                    aria-checked={fenceModeAvailable && autoRepairFences}
+                    onClick={() => setAutoRepairFences((prev) => !prev)}
+                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
+                      fenceModeAvailable && autoRepairFences
+                        ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]'
+                        : 'bg-neutral-300 dark:bg-neutral-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
+                        fenceModeAvailable && autoRepairFences ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
+                      }`}
+                    />
+                  </button>
+                </label>
+              </div>
+            </section>
+          </div>
+
+          {/* RIGHT COLUMN: 04. Ready-to-copy Segments */}
+          <section aria-labelledby="step-output-heading" className="lg:col-span-6 space-y-4">
+            {/* Stable Output Header */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between min-h-[48px]">
+              <div className="min-w-0">
+                <h2
+                  id="step-output-heading"
+                  className="text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                >
+                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                    04.
+                  </span>
+                  Segments
+                </h2>
+                <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
+                  {totalChunks === 0
+                    ? 'Empty'
+                    : `${totalChunks} ${totalChunks === 1 ? 'part' : 'parts'} · ${copiedCount} copied`}
+                </p>
+              </div>
+
+              {totalChunks > 0 && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleCollapseAll}
+                    className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                  >
+                    {allCollapsed ? (
+                      <>
+                        <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Expand</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronsDownUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Collapse</span>
+                      </>
+                    )}
+                  </button>
+
+                  {copiedCount > 0 && !allCopied && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCopiedIndices(new Set());
+                        setRecentlyCopiedIndex(null);
+                        setLiveAnnouncement('Reset copied progress.');
+                      }}
+                      className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleCopyNextUncopied}
+                    className={`inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 ${
+                      allCopied
+                        ? 'bg-[#2F5243] text-[#F4F7F5] hover:bg-[#264336] dark:bg-[#2E4F40] dark:text-[#EEF4F1] dark:hover:bg-[#38604E]'
+                        : 'bg-[#262626] text-[#F5F5F5] shadow-[0_1px_2px_rgba(0,0,0,0.16)] hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E3E3E3]'
+                    }`}
+                  >
+                    {allCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Reset</span>
+                      </>
+                    ) : (
+                      <>
+                        <CopyCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Copy next ({nextUncopiedPart})</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Calm Zero-Data-Loss Verification Line */}
+            {totalChunks > 0 && (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border px-5 py-3 text-[13px] ${
+                  splitResult.isLossless
+                    ? 'border-[#C2D0C8] bg-[#EDF2EF] text-[#223B30] dark:border-[#2A3B33] dark:bg-[#141C18] dark:text-[#BBD3C7]'
+                    : 'border-[#DEC4C4] bg-[#FAF2F2] text-[#5C2424] dark:border-[#4A2B2B] dark:bg-[#1F1313] dark:text-[#E6B2B2]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  {splitResult.isLossless ? (
+                    <CheckCircle2
+                      className="h-4 w-4 text-[#37614E] dark:text-[#78B097] shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <AlertTriangle
+                      className="h-4 w-4 text-[#8C3B3B] dark:text-[#DC9494] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="font-semibold">
+                    {splitResult.isLossless ? 'Lossless verified' : 'Check failed'}
+                  </span>
+                  <span className="opacity-35" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-xs font-mono tabular-nums">
+                    {splitResult.reconstructedCharCount.toLocaleString()} /{' '}
+                    {splitResult.originalCharCount.toLocaleString()} chars
+                  </span>
+                </div>
+
+                <div className="text-xs">
+                  {splitResult.overLimitCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-[#6E4D1F] dark:text-[#D8B480] whitespace-nowrap">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {splitResult.overLimitCount} over limit
+                    </span>
+                  ) : splitResult.hardSplitCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-[#6E4D1F] dark:text-[#D8B480] whitespace-nowrap">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {splitResult.hardSplitCount} hard{' '}
+                      {splitResult.hardSplitCount === 1 ? 'cut' : 'cuts'}
+                    </span>
+                  ) : (
+                    <span className="font-medium text-[#2D5040] dark:text-[#98C4B0] whitespace-nowrap tabular-nums">
+                      Max {maxLimit.toLocaleString()} {unit === 'bytes' ? 'bytes' : 'chars'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Empty State or Spacious Segment List */}
+            {totalChunks === 0 ? (
+              <div className="flex min-h-[380px] flex-col items-center justify-center rounded-xl border border-dashed border-[#C9C9C9] bg-[#F5F5F5] px-6 py-14 text-center dark:border-[#2E2E2E] dark:bg-[#161616]">
+                <FileText
+                  className="h-9 w-9 text-neutral-300 dark:text-neutral-600 mb-3.5"
+                  aria-hidden="true"
+                />
+                <h3 className="text-base font-semibold text-[#1F1F1F] dark:text-[#DFDFDF]">
+                  No segments yet
+                </h3>
+                <p className="mt-1.5 max-w-sm text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  Paste text, upload a file, or load the sample.
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleLoadSample}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#262626] px-4 text-xs font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E2E2E2]"
+                  >
+                    <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Load sample</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-4 text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1D1D1D] dark:text-[#D0D0D0] dark:hover:bg-[#262626]"
+                  >
+                    <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Upload file</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {visibleChunks.map((chunk) => (
+                  <SegmentCard
+                    key={chunk.index}
+                    chunk={chunk}
+                    unit={unit}
+                    maxLimit={maxLimit}
+                    isCopied={copiedIndices.has(chunk.index)}
+                    isRecentlyCopied={recentlyCopiedIndex === chunk.index}
+                    isCollapsed={collapsedIndices.has(chunk.index)}
+                    readingFont={readingFont}
+                    onCopy={handleCopyChunk}
+                    onDownload={handleDownloadChunk}
+                    onToggleCollapse={handleToggleCollapse}
+                    cardRef={setCardRef(chunk.index)}
+                  />
+                ))}
+
+                {visibleCount < totalChunks && (
+                  <div className="flex items-center justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleCount((prev) => Math.min(totalChunks, prev + VISIBLE_INCREMENT))
+                      }
+                      className="inline-flex h-10 items-center rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-5 text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1A1A1A] dark:text-[#D0D0D0] dark:hover:bg-[#242424]"
+                    >
+                      Show more ({totalChunks - visibleCount} left)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+
+      {/* Editorial Guide & FAQ */}
+      <GuideAndFaq />
+
+      {/* Minimal Footer */}
+      <footer className="border-t border-[#D6D6D6] dark:border-[#262626]">
+        <div className="mx-auto flex max-w-[1360px] flex-col gap-2 px-5 py-7 text-xs text-neutral-500 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10 dark:text-neutral-400">
+          <span>ChunkStudio — Lossless text splitter</span>
+          <a
+            href="#workspace"
+            className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap"
+          >
+            Top
+          </a>
+        </div>
+      </footer>
+    </div>
+  );
+}

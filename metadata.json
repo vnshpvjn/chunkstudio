@@ -1,0 +1,6 @@
+{
+  "name": "ChunkStudio",
+  "description": "Minimalist, lossless text, Markdown, code, and TTS script splitter with platform presets, UTF-8 byte limits, and checksum verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
