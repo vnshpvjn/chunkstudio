@@ -15,9 +15,41 @@ fn get_app_version(app: tauri::AppHandle) -> String {
 }
 
 #[cfg(desktop)]
+fn has_updater_config(config: &tauri::Config) -> bool {
+    let Ok(plugins) = serde_json::to_value(&config.plugins) else {
+        return false;
+    };
+    let Some(updater) = plugins.get("updater").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let has_pubkey = updater
+        .get("pubkey")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_endpoints = updater
+        .get("endpoints")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    has_pubkey && has_endpoints
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 async fn check_native_update(app: tauri::AppHandle) -> NativeUpdateCheck {
+    use tauri::Manager;
     use tauri_plugin_updater::UpdaterExt;
+
+    if !has_updater_config(app.config()) {
+        return NativeUpdateCheck {
+            configured: false,
+            available: false,
+            version: None,
+            body: None,
+            error: None,
+        };
+    }
 
     let updater = match app.updater() {
         Ok(u) => u,
@@ -60,7 +92,12 @@ async fn check_native_update(app: tauri::AppHandle) -> NativeUpdateCheck {
 #[cfg(desktop)]
 #[tauri::command]
 async fn install_native_update(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
     use tauri_plugin_updater::UpdaterExt;
+
+    if !has_updater_config(app.config()) {
+        return Err("In-place updater is not configured for this build.".to_string());
+    }
 
     let update = app
         .updater()
@@ -84,21 +121,28 @@ async fn install_native_update(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let context = tauri::generate_context!();
 
     #[cfg(desktop)]
-    let builder = builder
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![
+    let builder = {
+        let b = tauri::Builder::default();
+        let b = if has_updater_config(context.config()) {
+            b.plugin(tauri_plugin_updater::Builder::new().build())
+        } else {
+            b
+        };
+        b.invoke_handler(tauri::generate_handler![
             get_app_version,
             check_native_update,
             install_native_update
-        ]);
+        ])
+    };
 
     #[cfg(not(desktop))]
-    let builder = builder.invoke_handler(tauri::generate_handler![get_app_version]);
+    let builder = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![get_app_version]);
 
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running ChunkStudio");
 }
