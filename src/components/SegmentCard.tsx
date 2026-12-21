@@ -67,16 +67,16 @@ export const SegmentCard = React.memo(function SegmentCard({
   return (
     <article
       ref={cardRef}
-      className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-colors duration-150 [content-visibility:auto] [contain-intrinsic-size:0_260px] dark:bg-[#1C1C1C] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
+      className={`overflow-hidden rounded-[20px] lg:rounded-xl border lg:border bg-[#F9F9FA] lg:bg-[#FBFBFB] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-colors duration-150 [content-visibility:auto] [contain-intrinsic-size:0_260px] dark:bg-[#17191C] lg:dark:bg-[#1C1C1C] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.38)] ${
         isCopied
-          ? 'border-[#B9C9C1] dark:border-[#2E4239]'
+          ? 'border-[#1F6B50]/25 dark:border-[#6FC4A4]/25'
           : chunk.isOverLimit
-          ? 'border-[#D8C6AB] dark:border-[#493A27]'
-          : 'border-[#D8D8D8] dark:border-[#2A2A2A]'
+          ? 'border-[#8E5B17]/30 dark:border-[#E4B675]/30'
+          : 'border-black/[0.06] lg:border-[#D8D8D8] dark:border-white/[0.065] lg:dark:border-[#2A2A2A]'
       }`}
     >
       {/* Quieter matte chrome header so content below leads focus */}
-      <div className="flex items-center justify-between gap-2.5 sm:gap-4 border-b border-[#E5E5E5] bg-[#F4F4F4] px-3.5 sm:px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
+      <div className="flex items-center justify-between gap-2.5 sm:gap-4 border-b border-black/[0.045] lg:border-[#E5E5E5] bg-[#F4F5F6] lg:bg-[#F4F4F4] px-3.5 sm:px-5 py-3 dark:border-white/[0.055] lg:dark:border-[#262626] dark:bg-[#1B1D21] lg:dark:bg-[#161616]">
         <button
           type="button"
           onClick={() => onToggleCollapse(chunk.index)}
@@ -161,27 +161,27 @@ export const SegmentCard = React.memo(function SegmentCard({
         </button>
 
         {/* Restrained Tactile Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onDownload(chunk)}
             title={`Download part ${chunk.index} as .txt`}
             aria-label={`Download part ${chunk.index} as text file`}
-            className="inline-flex h-10 w-10 lg:h-9 lg:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F8F8F8] text-[#4A4A4A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1A1A1A] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#303030] dark:bg-[#202020] dark:text-[#BDBDBD] dark:hover:bg-[#2A2A2A] dark:hover:text-[#E5E5E5]"
+            className="inline-flex h-10 w-10 lg:h-9 lg:w-9 items-center justify-center rounded-[12px] lg:rounded-lg bg-[#E6E8EB]/90 lg:border lg:border-[#D4D4D4] lg:bg-[#F8F8F8] text-[#3B4047] lg:text-[#4A4A4A] transition-colors duration-150 active:bg-[#D8DCE0] hover:bg-[#DCE0E4] lg:hover:bg-[#EAEAEA] hover:text-[#141619] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:bg-[#24282E] lg:dark:border-[#303030] lg:dark:bg-[#202020] dark:text-[#C5CBD3] lg:dark:text-[#BDBDBD] dark:hover:bg-[#2E333B] lg:dark:hover:bg-[#2A2A2A] dark:hover:text-[#F0F2F5]"
           >
-            <Download className="h-[17px] w-[17px] lg:h-4 lg:w-4" aria-hidden="true" />
+            <Download className="h-[16px] w-[16px] lg:h-4 lg:w-4" aria-hidden="true" />
           </button>
 
           <button
             type="button"
             onClick={() => onCopy(chunk)}
             aria-label={`Copy part ${chunk.index} to clipboard`}
-            className={`inline-flex h-10 lg:h-9 min-w-[82px] lg:min-w-[88px] items-center justify-center gap-1.5 rounded-lg px-3.5 lg:px-4 text-[13px] lg:text-xs font-semibold transition-colors duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+            className={`inline-flex h-10 lg:h-9 min-w-[82px] lg:min-w-[88px] items-center justify-center gap-1.5 rounded-[12px] lg:rounded-lg px-3.5 lg:px-4 text-[13px] lg:text-xs font-semibold tracking-[-0.006em] transition-all duration-150 active:scale-[0.96] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
               isRecentlyCopied
-                ? 'bg-[#355A4A] text-[#F1F5F3] hover:bg-[#2C4C3E] dark:bg-[#35594A] dark:text-[#EDF3F0]'
+                ? 'bg-[#1F6B50] text-[#F4FAF7] shadow-[0_1px_2px_rgba(31,107,80,0.2)] dark:bg-[#285E48] dark:text-[#EEF7F3]'
                 : isCopied
-                ? 'border border-[#BFCFC7] bg-[#ECF1EE] text-[#284739] hover:bg-[#E2EAE5] dark:border-[#30453B] dark:bg-[#17201C] dark:text-[#9FC2B2] dark:hover:bg-[#1D2823]'
-                : 'bg-[#262626] text-[#F5F5F5] hover:bg-[#383838] dark:bg-[#D6D6D6] dark:text-[#141414] dark:hover:bg-[#E5E5E5]'
+                ? 'bg-[#E4F0EB] text-[#1D5A44] lg:border lg:border-[#BFCFC7] dark:bg-[#172721] dark:text-[#86CBB0] lg:dark:border-[#30453B]'
+                : 'bg-[#1C1E21] lg:bg-[#262626] text-[#F7F8F9] hover:bg-[#2A2D32] dark:bg-[#EAECEF] lg:dark:bg-[#D6D6D6] dark:text-[#121417] lg:dark:text-[#141414] dark:hover:bg-[#D7DBE0]'
             }`}
           >
             {isRecentlyCopied ? (
@@ -191,7 +191,7 @@ export const SegmentCard = React.memo(function SegmentCard({
               </>
             ) : (
               <>
-                <Copy className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                <Copy className="h-[15px] w-[15px] lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                 <span>Copy</span>
               </>
             )}
@@ -200,14 +200,14 @@ export const SegmentCard = React.memo(function SegmentCard({
       </div>
 
       {/* Subtle Capacity Line */}
-      <div className="h-[2px] w-full bg-[#E3E3E3] dark:bg-[#262626]">
+      <div className="h-[2px] w-full bg-black/[0.045] lg:bg-[#E3E3E3] dark:bg-white/[0.055] lg:dark:bg-[#262626]">
         <div
           className={`h-full transition-all duration-150 ${
             chunk.isOverLimit
-              ? 'bg-[#A67F47] dark:bg-[#BA935B]'
+              ? 'bg-[#B07A2E] dark:bg-[#D4A45E]'
               : isCopied
-              ? 'bg-[#467360] dark:bg-[#6A9E86]'
-              : 'bg-[#525252] dark:bg-[#8A8A8A]'
+              ? 'bg-[#2C785B] dark:bg-[#6FC4A4]'
+              : 'bg-[#4D535B] dark:bg-[#8E95A0]'
           }`}
           style={{ width: `${fillRatio}%` }}
         />

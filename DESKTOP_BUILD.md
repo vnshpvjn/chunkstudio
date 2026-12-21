@@ -17,7 +17,7 @@ Every release also publishes **`SHA256SUMS.txt`** (verified automatically by the
 
 ## Triggering a Release
 
-1. **Push to `main`** or **push a tag** (`git tag v1.3.0 && git push origin v1.3.0`).
+1. **Push to `main`** or **push a tag** (`git tag v1.4.0 && git push origin v1.4.0`).
 2. Or open **GitHub → Actions → Build & Release → Run workflow**.
 3. Make sure your repository is **public** if you want the in-app **Updates** button to detect and download releases without authentication.
 

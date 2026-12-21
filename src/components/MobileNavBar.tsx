@@ -1,45 +1,50 @@
 import React from 'react';
-import { BookOpen, FileText, Layers, SlidersHorizontal } from 'lucide-react';
+import { FileText, History, Layers, SlidersHorizontal } from 'lucide-react';
 
-export type AppTab = 'source' | 'rules' | 'parts' | 'guide';
+export type AppTab = 'source' | 'rules' | 'parts' | 'history' | 'guide';
 
 interface MobileNavBarProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
   partsCount: number;
+  historyCount: number;
   hasIssue: boolean;
 }
 
 const MOBILE_TABS: Array<{
-  id: AppTab;
+  id: Exclude<AppTab, 'guide'>;
   label: string;
   Icon: typeof FileText;
 }> = [
-  { id: 'source', label: 'Source', Icon: FileText },
+  { id: 'source', label: 'Split', Icon: FileText },
   { id: 'rules', label: 'Rules', Icon: SlidersHorizontal },
   { id: 'parts', label: 'Parts', Icon: Layers },
-  { id: 'guide', label: 'Guide', Icon: BookOpen },
+  { id: 'history', label: 'History', Icon: History },
 ];
 
 export function MobileNavBar({
   activeTab,
   onSelectTab,
   partsCount,
+  historyCount,
   hasIssue,
 }: MobileNavBarProps) {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#DCDCDC] bg-[#F4F4F4]/92 backdrop-blur-md pb-[env(safe-area-inset-bottom)] dark:border-[#242424] dark:bg-[#141414]/92"
+      className="fixed bottom-0 left-0 right-0 z-40 border-t border-black/[0.06] bg-[#F0F1F2]/88 backdrop-blur-xl pb-[env(safe-area-inset-bottom)] dark:border-white/[0.07] dark:bg-[#0E0F11]/88"
     >
-      <div className="mx-auto grid h-[58px] max-w-lg grid-cols-4 items-center px-2">
+      <div className="mx-auto grid h-[60px] max-w-lg grid-cols-4 items-center px-2.5">
         {MOBILE_TABS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
-          const partsLabel =
+          const badgeCount = id === 'parts' ? partsCount : id === 'history' ? historyCount : 0;
+          const ariaLabel =
             id === 'parts' && partsCount > 0
               ? `${label}, ${partsCount} ${partsCount === 1 ? 'part' : 'parts'}${
                   hasIssue ? ', needs review' : ''
                 }`
+              : id === 'history' && historyCount > 0
+              ? `${label}, ${historyCount} saved`
               : label;
 
           return (
@@ -48,43 +53,43 @@ export function MobileNavBar({
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={isActive ? 'page' : undefined}
-              aria-label={partsLabel}
-              className={`relative flex h-full min-h-[48px] flex-col items-center justify-center gap-1 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-neutral-500/40 active:scale-[0.97] ${
+              aria-label={ariaLabel}
+              className={`relative flex h-full min-h-[50px] flex-col items-center justify-center gap-1 rounded-2xl transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1C1E21]/25 active:scale-[0.96] dark:focus-visible:ring-white/25 ${
                 isActive
-                  ? 'text-[#171717] dark:text-[#F0F0F0]'
-                  : 'text-[#6B6B6B] hover:text-[#1F1F1F] dark:text-[#8E8E8E] dark:hover:text-[#D4D4D4]'
+                  ? 'text-[#141619] dark:text-[#F2F4F6]'
+                  : 'text-[#6A7078] hover:text-[#2C3035] dark:text-[#7E858F] dark:hover:text-[#D2D6DC]'
               }`}
             >
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 h-[2px] w-9 rounded-b-full bg-[#1F1F1F] dark:bg-[#E5E5E5]"
-                />
-              )}
-              <span className="relative flex items-center justify-center">
+              <span
+                className={`relative flex h-7 w-12 items-center justify-center rounded-full transition-all duration-150 ${
+                  isActive
+                    ? 'bg-[#1C1E21]/[0.085] dark:bg-[#EAECEF]/[0.12]'
+                    : 'bg-transparent'
+                }`}
+              >
                 <Icon
-                  className={`h-[21px] w-[21px] shrink-0 ${
-                    isActive ? 'stroke-[2.1]' : 'stroke-[1.65]'
+                  className={`h-[19px] w-[19px] shrink-0 transition-all duration-150 ${
+                    isActive ? 'stroke-[2.15]' : 'stroke-[1.65]'
                   }`}
                   aria-hidden="true"
                 />
-                {id === 'parts' && partsCount > 0 && (
+                {badgeCount > 0 && (
                   <span
                     aria-hidden="true"
-                    className={`absolute -top-1.5 left-4.5 text-[10px] font-semibold leading-none tabular-nums ${
-                      hasIssue
-                        ? 'text-[#7A4F1C] dark:text-[#D8B480]'
+                    className={`absolute -top-0.5 right-0.5 text-[9.5px] font-semibold leading-none tabular-nums ${
+                      id === 'parts' && hasIssue
+                        ? 'text-[#8E5B17] dark:text-[#E4B675]'
                         : isActive
-                        ? 'text-[#1F1F1F] dark:text-[#E5E5E5]'
-                        : 'text-[#666666] dark:text-[#969696]'
+                        ? 'text-[#141619] dark:text-[#F2F4F6]'
+                        : 'text-[#6A7078] dark:text-[#868D97]'
                     }`}
                   >
-                    {partsCount > 99 ? '99+' : partsCount}
+                    {badgeCount > 99 ? '99+' : badgeCount}
                   </span>
                 )}
               </span>
               <span
-                className={`text-[11px] leading-none tracking-[0.005em] whitespace-nowrap ${
+                className={`text-[11px] leading-none tracking-[0.008em] whitespace-nowrap ${
                   isActive ? 'font-semibold' : 'font-medium'
                 }`}
               >

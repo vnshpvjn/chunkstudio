@@ -50,7 +50,7 @@ export function GuideAndFaq({ compact = false }: GuideAndFaqProps = {}) {
     <div
       className={
         compact
-          ? 'mx-auto max-w-3xl space-y-12 pt-1 pb-10'
+          ? 'mx-auto max-w-3xl space-y-10 pt-1 pb-8'
           : 'mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pb-24'
       }
     >
@@ -59,19 +59,19 @@ export function GuideAndFaq({ compact = false }: GuideAndFaqProps = {}) {
         id="how-it-works"
         className={
           compact
-            ? 'scroll-mt-20 pt-2'
+            ? 'scroll-mt-20 pt-1'
             : 'scroll-mt-24 border-t border-[#D6D6D6] dark:border-[#262626] py-16 lg:py-20'
         }
       >
-        <div className={compact ? 'max-w-xl mb-8' : 'max-w-2xl mb-12'}>
+        <div className={compact ? 'max-w-xl mb-6' : 'max-w-2xl mb-12'}>
           <h2
             className={`${
-              compact ? 'text-[24px] leading-tight' : 'text-[26px] sm:text-[30px]'
-            } font-semibold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]`}
+              compact ? 'text-[22px] leading-tight' : 'text-[26px] sm:text-[30px]'
+            } font-semibold tracking-tight text-[#141414] dark:text-[#F0F0F0] [text-wrap:balance]`}
           >
             How it works
           </h2>
-          <p className={`mt-2.5 ${compact ? 'text-[15px]' : 'text-[14px]'} leading-[1.65] text-[#555555] dark:text-[#9A9A9A]`}>
+          <p className={`mt-2 ${compact ? 'text-[14.5px]' : 'text-[14px]'} leading-[1.65] text-[#5F5F5F] dark:text-[#9A9A9A]`}>
             Slices straight from your original text—no rewriting, no trimmed whitespace, no lost
             characters.
           </p>
@@ -124,17 +124,17 @@ export function GuideAndFaq({ compact = false }: GuideAndFaqProps = {}) {
           <div className={compact ? 'space-y-2' : 'lg:col-span-4 space-y-3'}>
             <h2
               className={`${
-                compact ? 'text-[24px] leading-tight' : 'text-[26px] sm:text-[30px]'
-              } font-semibold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]`}
+                compact ? 'text-[22px] leading-tight' : 'text-[26px] sm:text-[30px]'
+              } font-semibold tracking-tight text-[#141619] dark:text-[#F2F4F6] [text-wrap:balance]`}
             >
               FAQ
             </h2>
-            <p className="text-[15px] leading-[1.6] text-[#555555] dark:text-[#9A9A9A]">
+            <p className="text-[14.5px] leading-[1.6] text-[#5F656D] dark:text-[#9299A3]">
               Limits, checksums, formatting, and privacy.
             </p>
           </div>
 
-          <div className="lg:col-span-8 divide-y divide-[#D6D6D6] dark:divide-[#262626] border-y border-[#D6D6D6] dark:border-[#262626]">
+          <div className={`lg:col-span-8 divide-y ${compact ? 'divide-black/[0.06] border-y border-black/[0.06] dark:divide-white/[0.07] dark:border-white/[0.07]' : 'divide-[#D6D6D6] border-y border-[#D6D6D6] dark:divide-[#262626] dark:border-[#262626]'}`}>
             {FAQ_ITEMS.map((item, idx) => {
               const isOpen = openIndex === idx;
               return (
@@ -143,18 +143,18 @@ export function GuideAndFaq({ compact = false }: GuideAndFaqProps = {}) {
                     type="button"
                     onClick={() => setOpenIndex(isOpen ? null : idx)}
                     aria-expanded={isOpen}
-                    className="flex min-h-[58px] w-full items-center justify-between gap-4 py-4.5 text-left text-[15px] font-medium leading-snug text-[#1F1F1F] transition-colors hover:text-[#4F4F4F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:text-[#DFDFDF] dark:hover:text-[#B8B8B8]"
+                    className="flex min-h-[58px] w-full items-center justify-between gap-4 py-4 text-left text-[15px] font-medium leading-snug tracking-[-0.008em] text-[#17191C] transition-colors active:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C1E21]/25 dark:text-[#ECEFF2] dark:focus-visible:ring-white/25"
                   >
                     <span>{item.question}</span>
                     <ChevronDown
-                      className={`h-[18px] w-[18px] shrink-0 text-[#7A7A7A] transition-transform duration-150 ${
+                      className={`h-[18px] w-[18px] shrink-0 text-[#7A8089] transition-transform duration-150 ${
                         isOpen ? 'rotate-180' : ''
                       }`}
                       aria-hidden="true"
                     />
                   </button>
                   {isOpen && (
-                    <div className="pb-5 pr-6 text-[14.5px] leading-[1.72] text-[#555555] dark:text-[#9A9A9A] max-w-[66ch]">
+                    <div className="pb-5 pr-6 text-[14px] leading-[1.68] text-[#5F656D] dark:text-[#98A0AA] max-w-[66ch]">
                       {item.answer}
                     </div>
                   )}

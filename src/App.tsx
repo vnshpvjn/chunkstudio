@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -9,9 +10,10 @@ import {
   ChevronsUpDown,
   CopyCheck,
   Download,
+  FilePlus2,
   FileText,
-  Layers,
   Moon,
+  MoreHorizontal,
   RotateCcw,
   Sun,
   Trash2,
@@ -26,7 +28,9 @@ import {
   SPLIT_MODES,
   STRUCTURAL_SPLIT_MODES,
 } from './data/presetsAndSamples';
+import { GITHUB_REPO_STORAGE_KEY } from './data/appConfig';
 import {
+  computeChecksum,
   countLinesFast,
   countWordsFast,
   getUtf8ByteLength,
@@ -39,12 +43,33 @@ import {
 } from './utils/losslessSplitter';
 import { copyToClipboard, downloadTextFile } from './utils/clipboard';
 import { decodeBytesAuto } from './utils/textEncoding';
+import {
+  clearAllHistory,
+  clearArchivedHistory,
+  clearBrowserCookies,
+  createHistoryId,
+  deleteHistoryEntries,
+  deriveHistoryTitle,
+  getAllHistoryEntries,
+  saveHistoryEntry,
+  setHistoryArchived,
+  type HistoryEntry,
+  type HistorySettingsSnapshot,
+  type HistorySourceType,
+} from './utils/historyStore';
 import { SegmentCard } from './components/SegmentCard';
 import { GuideAndFaq } from './components/GuideAndFaq';
 import { UpdateModal } from './components/UpdateModal';
 import { BrandIcon } from './components/BrandIcon';
 import { MobileNavBar, type AppTab } from './components/MobileNavBar';
+import {
+  MobileMenuSheet,
+  MobilePartsView,
+  MobileRulesView,
+  MobileSourceView,
+} from './components/MobileWorkspace';
 import { TabletSidebar } from './components/TabletSidebar';
+import { HistoryView } from './components/HistoryView';
 import { useViewportMode } from './hooks/useViewportMode';
 
 const INITIAL_VISIBLE_SEGMENTS = 30;
@@ -52,6 +77,7 @@ const VISIBLE_INCREMENT = 30;
 const THEME_STORAGE_KEY = 'chunkstudio_theme';
 const FONT_STORAGE_KEY = 'chunkstudio_reading_font';
 const PREFS_STORAGE_KEY = 'chunkstudio_prefs_v1';
+const FIRST_LAUNCH_STORAGE_KEY = 'chunkstudio_first_launch_done';
 const SUPPORTED_EXTENSIONS = '.txt,.md,.markdown,.py,.ts,.tsx,.js,.jsx,.json,.srt,.vtt,.csv,.log';
 
 interface SavedSplitPrefs {
@@ -148,12 +174,45 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const viewport = useViewportMode();
   const [activeTab, setActiveTab] = useState<AppTab>('source');
+  const [desktopView, setDesktopView] = useState<'workspace' | 'history'>('workspace');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Show sample data ONLY once on very first install; every reopen starts blank & ready
+  const isFirstLaunchRef = useRef<boolean | null>(null);
+  if (isFirstLaunchRef.current === null) {
+    if (typeof window === 'undefined') {
+      isFirstLaunchRef.current = false;
+    } else {
+      try {
+        const seen = window.localStorage.getItem(FIRST_LAUNCH_STORAGE_KEY) === '1';
+        isFirstLaunchRef.current = !seen;
+        if (!seen) {
+          window.localStorage.setItem(FIRST_LAUNCH_STORAGE_KEY, '1');
+        }
+      } catch {
+        isFirstLaunchRef.current = false;
+      }
+    }
+  }
+  const initialSample = isFirstLaunchRef.current === true;
 
   // Source text & debounced mirror for low-CPU typing on 250k+ char docs
-  const [sourceText, setSourceText] = useState<string>(SAMPLE_TEXT);
-  const [debouncedText, setDebouncedText] = useState<string>(SAMPLE_TEXT);
-  const [sourceFileName, setSourceFileName] = useState<string>('documentation-guide.md');
+  const [sourceText, setSourceText] = useState<string>(initialSample ? SAMPLE_TEXT : '');
+  const [debouncedText, setDebouncedText] = useState<string>(initialSample ? SAMPLE_TEXT : '');
+  const [sourceFileName, setSourceFileName] = useState<string>(
+    initialSample ? 'documentation-guide.md' : ''
+  );
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  // Offline History state (IndexedDB)
+  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
+  const [historyReady, setHistoryReady] = useState(false);
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [undoEntry, setUndoEntry] = useState<HistoryEntry | null>(null);
+  const activeHistoryIdRef = useRef<string | null>(null);
+  const activeSourceTypeRef = useRef<HistorySourceType>(initialSample ? 'sample' : 'paste');
+  const undoTimerRef = useRef<number | null>(null);
+  const skipNextAutoSaveRef = useRef<boolean>(false);
 
   // Split configuration (restored from localStorage if available)
   const initialPrefs = useMemo(() => loadSavedPrefs(), []);
@@ -286,7 +345,86 @@ export default function App() {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
     };
+  }, []);
+
+  // Load offline History entries once on mount; seed first-launch sample into history once
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const existing = await getAllHistoryEntries();
+      if (cancelled) return;
+      if (initialSample && existing.length === 0) {
+        const now = Date.now();
+        const seeded: HistoryEntry = {
+          id: createHistoryId(),
+          title: 'documentation-guide.md',
+          fileName: 'documentation-guide.md',
+          content: SAMPLE_TEXT,
+          checksum: computeChecksum(SAMPLE_TEXT),
+          charCount: SAMPLE_TEXT.length,
+          byteCount: getUtf8ByteLength(SAMPLE_TEXT),
+          wordCount: countWordsFast(SAMPLE_TEXT),
+          lineCount: countLinesFast(SAMPLE_TEXT),
+          partsCount: splitTextLossless(SAMPLE_TEXT, {
+            maxLimit: initialPrefs.maxLimit ?? 1200,
+            mode: initialPrefs.mode ?? 'all',
+            unit: initialPrefs.unit ?? 'chars',
+            addChatWrapper: initialPrefs.addChatWrapper ?? false,
+            autoRepairFences: initialPrefs.autoRepairFences ?? false,
+            customDelimiter: '---',
+            delimiterPlacement: 'end',
+            packToLimit: false,
+            headingMaxLevel: 2,
+            equalParts: 3,
+            linesPerChunk: 100,
+            overlapChars: initialPrefs.overlapChars ?? 0,
+            breakStrictness: initialPrefs.breakStrictness ?? 'natural',
+            sourceFileName: 'documentation-guide.md',
+            includeFileHeader: initialPrefs.includeFileHeader ?? true,
+            includeFileNameInHeader: initialPrefs.includeFileNameInHeader ?? true,
+            splitNamePattern: initialPrefs.splitNamePattern ?? 'Part',
+          }).chunks.length,
+          sourceType: 'sample',
+          settings: {
+            mode: initialPrefs.mode ?? 'all',
+            unit: initialPrefs.unit ?? 'chars',
+            maxLimit: initialPrefs.maxLimit ?? 1200,
+            overlapChars: initialPrefs.overlapChars ?? 0,
+            breakStrictness: initialPrefs.breakStrictness ?? 'natural',
+            equalParts: 3,
+            linesPerChunk: 100,
+            customDelimiter: '---',
+            delimiterPlacement: 'end',
+            headingMaxLevel: 2,
+            packToLimit: false,
+            includeFileHeader: initialPrefs.includeFileHeader ?? true,
+            includeFileNameInHeader: initialPrefs.includeFileNameInHeader ?? true,
+            splitNamePattern: initialPrefs.splitNamePattern ?? 'Part',
+            addChatWrapper: initialPrefs.addChatWrapper ?? false,
+            autoRepairFences: initialPrefs.autoRepairFences ?? false,
+          },
+          archived: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const updated = await saveHistoryEntry(seeded);
+        if (cancelled) return;
+        activeHistoryIdRef.current = seeded.id;
+        setActiveHistoryId(seeded.id);
+        setHistoryEntries(updated);
+      } else {
+        setHistoryEntries(existing);
+      }
+      setHistoryReady(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const splitResult = useMemo(() => {
@@ -461,6 +599,129 @@ export default function App() {
     }
   };
 
+  const currentSettingsSnapshot = useMemo<HistorySettingsSnapshot>(
+    () => ({
+      mode,
+      unit,
+      maxLimit,
+      overlapChars,
+      breakStrictness,
+      equalParts,
+      linesPerChunk,
+      customDelimiter,
+      delimiterPlacement,
+      headingMaxLevel,
+      packToLimit,
+      includeFileHeader,
+      includeFileNameInHeader,
+      splitNamePattern,
+      addChatWrapper,
+      autoRepairFences,
+    }),
+    [
+      mode,
+      unit,
+      maxLimit,
+      overlapChars,
+      breakStrictness,
+      equalParts,
+      linesPerChunk,
+      customDelimiter,
+      delimiterPlacement,
+      headingMaxLevel,
+      packToLimit,
+      includeFileHeader,
+      includeFileNameInHeader,
+      splitNamePattern,
+      addChatWrapper,
+      autoRepairFences,
+    ]
+  );
+
+  const persistSnapshotToHistory = useCallback(
+    async (
+      text: string,
+      fileName: string,
+      sourceType: HistorySourceType,
+      options?: { forceNew?: boolean }
+    ) => {
+      if (!text.trim()) return;
+      const checksum = computeChecksum(text);
+      const now = Date.now();
+      const currentEntries = historyEntries;
+      const existingActive =
+        !options?.forceNew && activeHistoryIdRef.current
+          ? currentEntries.find((e) => e.id === activeHistoryIdRef.current)
+          : undefined;
+
+      // Avoid duplicating identical newest active entry when starting a fresh session
+      if (!existingActive) {
+        const match = currentEntries.find(
+          (e) => !e.archived && e.checksum === checksum && e.fileName === fileName.trim()
+        );
+        if (match) {
+          activeHistoryIdRef.current = match.id;
+          setActiveHistoryId(match.id);
+          const refreshed: HistoryEntry = {
+            ...match,
+            title: deriveHistoryTitle(fileName, text),
+            partsCount: splitTextLossless(text, {
+              ...currentSettingsSnapshot,
+              sourceFileName: fileName,
+            }).chunks.length,
+            settings: currentSettingsSnapshot,
+            updatedAt: now,
+          };
+          const updated = await saveHistoryEntry(refreshed);
+          setHistoryEntries(updated);
+          return;
+        }
+      }
+
+      const id = existingActive ? existingActive.id : createHistoryId();
+      const entry: HistoryEntry = {
+        id,
+        title: deriveHistoryTitle(fileName, text),
+        fileName: fileName.trim(),
+        content: text,
+        checksum,
+        charCount: text.length,
+        byteCount: getUtf8ByteLength(text),
+        wordCount: countWordsFast(text),
+        lineCount: countLinesFast(text),
+        partsCount: splitTextLossless(text, {
+          ...currentSettingsSnapshot,
+          sourceFileName: fileName,
+        }).chunks.length,
+        sourceType: existingActive ? existingActive.sourceType : sourceType,
+        settings: currentSettingsSnapshot,
+        archived: existingActive ? existingActive.archived : false,
+        createdAt: existingActive ? existingActive.createdAt : now,
+        updatedAt: now,
+      };
+      activeHistoryIdRef.current = id;
+      setActiveHistoryId(id);
+      const updated = await saveHistoryEntry(entry);
+      setHistoryEntries(updated);
+    },
+    [currentSettingsSnapshot, historyEntries]
+  );
+
+  // Auto-save edits cleanly into current History entry (debounced 1200ms, never spams duplicates)
+  useEffect(() => {
+    if (!historyReady) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+    if (!debouncedText.trim()) return;
+    const timer = window.setTimeout(() => {
+      void persistSnapshotToHistory(debouncedText, sourceFileName, activeSourceTypeRef.current);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyReady, debouncedText, sourceFileName, currentSettingsSnapshot]);
+
   const applyNewSourceImmediate = useCallback((nextText: string, fileName: string) => {
     setSourceText(nextText);
     setDebouncedText(nextText);
@@ -470,19 +731,180 @@ export default function App() {
   }, []);
 
   const handleLoadSample = () => {
+    activeHistoryIdRef.current = null;
+    setActiveHistoryId(null);
+    activeSourceTypeRef.current = 'sample';
     applyNewSourceImmediate(SAMPLE_TEXT, 'documentation-guide.md');
     setMaxLimit(1200);
     setLimitInput('1200');
     setUnit('chars');
     setMode('all');
+    setLiveAnnouncement('Loaded sample text.');
   };
 
-  const handleClear = () => {
+  const handleNewBlank = () => {
+    if (sourceText.trim()) {
+      void persistSnapshotToHistory(sourceText, sourceFileName, activeSourceTypeRef.current);
+    }
+    activeHistoryIdRef.current = null;
+    setActiveHistoryId(null);
+    activeSourceTypeRef.current = 'paste';
+    skipNextAutoSaveRef.current = true;
     applyNewSourceImmediate('', '');
     setCopiedIndices(new Set());
     setRecentlyCopiedIndex(null);
-    setLiveAnnouncement('Cleared source text.');
+    if (viewport !== 'desktop') {
+      setActiveTab('source');
+    } else {
+      setDesktopView('workspace');
+    }
+    setLiveAnnouncement('Started a new blank document. Previous file saved to History.');
   };
+
+  const handleClear = () => {
+    activeHistoryIdRef.current = null;
+    setActiveHistoryId(null);
+    activeSourceTypeRef.current = 'paste';
+    skipNextAutoSaveRef.current = true;
+    applyNewSourceImmediate('', '');
+    setCopiedIndices(new Set());
+    setRecentlyCopiedIndex(null);
+    setLiveAnnouncement('Cleared editor. Saved history is unchanged.');
+  };
+
+  const handleRestoreHistoryEntry = useCallback(
+    (entry: HistoryEntry) => {
+      activeHistoryIdRef.current = entry.id;
+      setActiveHistoryId(entry.id);
+      activeSourceTypeRef.current = entry.sourceType;
+      skipNextAutoSaveRef.current = true;
+
+      const s = entry.settings;
+      setMode(s.mode);
+      setUnit(s.unit);
+      setMaxLimit(s.maxLimit);
+      setLimitInput(String(s.maxLimit));
+      setOverlapChars(s.overlapChars);
+      setBreakStrictness(s.breakStrictness);
+      setEqualParts(s.equalParts);
+      setEqualPartsInput(String(s.equalParts));
+      setLinesPerChunk(s.linesPerChunk);
+      setLinesInput(String(s.linesPerChunk));
+      setCustomDelimiter(s.customDelimiter);
+      setDelimiterPlacement(s.delimiterPlacement);
+      setHeadingMaxLevel(s.headingMaxLevel);
+      setPackToLimit(s.packToLimit);
+      setIncludeFileHeader(s.includeFileHeader);
+      setIncludeFileNameInHeader(s.includeFileNameInHeader);
+      setSplitNamePattern(s.splitNamePattern);
+      setAddChatWrapper(s.addChatWrapper);
+      setAutoRepairFences(s.autoRepairFences);
+
+      applyNewSourceImmediate(entry.content, entry.fileName);
+      setCopiedIndices(new Set());
+      setRecentlyCopiedIndex(null);
+
+      if (viewport !== 'desktop') {
+        setActiveTab('source');
+      } else {
+        setDesktopView('workspace');
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      setLiveAnnouncement(`Opened ${entry.title} from history.`);
+    },
+    [applyNewSourceImmediate, viewport]
+  );
+
+  const handleArchiveHistoryMany = useCallback(async (ids: string[], archived: boolean) => {
+    const updated = await setHistoryArchived(ids, archived);
+    setHistoryEntries(updated);
+    setLiveAnnouncement(
+      `${archived ? 'Archived' : 'Restored'} ${ids.length} ${ids.length === 1 ? 'item' : 'items'}.`
+    );
+  }, []);
+
+  const handleDeleteHistoryMany = useCallback(
+    async (ids: string[]) => {
+      const removedOne =
+        ids.length === 1 ? historyEntries.find((e) => e.id === ids[0]) ?? null : null;
+      const updated = await deleteHistoryEntries(ids);
+      setHistoryEntries(updated);
+      if (activeHistoryIdRef.current && ids.includes(activeHistoryIdRef.current)) {
+        activeHistoryIdRef.current = null;
+        setActiveHistoryId(null);
+      }
+      if (removedOne) {
+        setUndoEntry(removedOne);
+        if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = window.setTimeout(() => setUndoEntry(null), 5000);
+      }
+      setLiveAnnouncement(`Deleted ${ids.length} ${ids.length === 1 ? 'item' : 'items'}.`);
+    },
+    [historyEntries]
+  );
+
+  const handleUndoDelete = useCallback(async () => {
+    if (!undoEntry) return;
+    const restored = undoEntry;
+    setUndoEntry(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const updated = await saveHistoryEntry(restored);
+    setHistoryEntries(updated);
+    setLiveAnnouncement(`Restored ${restored.title}.`);
+  }, [undoEntry]);
+
+  const handleClearArchivedHistory = useCallback(async () => {
+    const updated = await clearArchivedHistory();
+    setHistoryEntries(updated);
+    setLiveAnnouncement('Cleared archived history.');
+  }, []);
+
+  const handleClearAllHistoryData = useCallback(async () => {
+    const updated = await clearAllHistory();
+    setHistoryEntries(updated);
+    activeHistoryIdRef.current = null;
+    setActiveHistoryId(null);
+    setUndoEntry(null);
+    setLiveAnnouncement('Cleared all saved history.');
+  }, []);
+
+  const handleClearCookiesAndPrefs = useCallback((resetFirstLaunch: boolean) => {
+    const cookiesCleared = clearBrowserCookies();
+    try {
+      window.localStorage.removeItem(THEME_STORAGE_KEY);
+      window.localStorage.removeItem(FONT_STORAGE_KEY);
+      window.localStorage.removeItem(PREFS_STORAGE_KEY);
+      window.localStorage.removeItem(GITHUB_REPO_STORAGE_KEY);
+      if (resetFirstLaunch) {
+        window.localStorage.removeItem(FIRST_LAUNCH_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+    const osTheme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    setHasExplicitTheme(false);
+    setTheme(osTheme);
+    setReadingFont('mono');
+    setMode('all');
+    setUnit('chars');
+    setMaxLimit(1200);
+    setLimitInput('1200');
+    setOverlapChars(0);
+    setBreakStrictness('natural');
+    setIncludeFileHeader(true);
+    setIncludeFileNameInHeader(true);
+    setSplitNamePattern('Part');
+    setAddChatWrapper(false);
+    setAutoRepairFences(false);
+    setLiveAnnouncement(
+      cookiesCleared > 0
+        ? `Cleared ${cookiesCleared} cookies and reset saved preferences.`
+        : 'Cleared saved preferences and accessible cookies.'
+    );
+  }, []);
 
   const readFileIntoEditor = useCallback(
     (file: File) => {
@@ -499,15 +921,22 @@ export default function App() {
             : typeof buffer === 'string'
             ? buffer
             : '';
+        activeHistoryIdRef.current = null;
+        setActiveHistoryId(null);
+        activeSourceTypeRef.current = 'upload';
+        skipNextAutoSaveRef.current = true;
         applyNewSourceImmediate(decoded, file.name);
-        setLiveAnnouncement(`Loaded ${file.name}.`);
+        if (decoded.trim()) {
+          void persistSnapshotToHistory(decoded, file.name, 'upload', { forceNew: true });
+        }
+        setLiveAnnouncement(`Loaded ${file.name} and saved to history.`);
       };
       reader.onerror = () => {
         setUploadError('Unable to read file. Try pasting text instead.');
       };
       reader.readAsArrayBuffer(file);
     },
-    [applyNewSourceImmediate]
+    [applyNewSourceImmediate, persistSnapshotToHistory]
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -757,6 +1186,18 @@ export default function App() {
                     <FileText className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
                     <span>Sample</span>
                   </button>
+                  {sourceText && (
+                    <button
+                      type="button"
+                      onClick={handleNewBlank}
+                      aria-label="Start new blank file"
+                      title="Save current to history and start blank"
+                      className="inline-flex h-10 w-10 sm:w-auto sm:px-3 lg:h-9 lg:px-2.5 items-center justify-center gap-1.5 rounded-lg text-[13px] lg:text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white"
+                    >
+                      <FilePlus2 className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="hidden sm:inline">New</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleClear}
@@ -1795,33 +2236,45 @@ export default function App() {
       </div>
 
       {viewport === 'mobile' && (
-        <div className="flex min-h-[100svh] flex-col">
-          {/* Compact 52px Mobile App Bar (52 + 58 bottom bar = 110px = 13.5% on 812px phone, <= 15% cap) */}
-          <header className="sticky top-0 z-30 border-b border-[#DCDCDC] bg-[#ECECEC]/92 backdrop-blur-md pt-[env(safe-area-inset-top)] dark:border-[#242424] dark:bg-[#101010]/92">
+        <div className="flex min-h-[100svh] flex-col bg-[#F0F1F2] dark:bg-[#0E0F11]">
+          {/* Hidden shared file input so Upload works from both Split and Parts tabs */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={SUPPORTED_EXTENSIONS}
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          {/* Compact 52px Mobile App Bar (52 + 60 bottom bar = 112px = 13.8% on 812px phone, <= 15% cap) */}
+          <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-[#F0F1F2]/88 backdrop-blur-xl pt-[env(safe-area-inset-top)] dark:border-white/[0.065] dark:bg-[#0E0F11]/88">
             <div className="flex h-[52px] items-center justify-between gap-3 px-4">
-              <button
-                type="button"
-                onClick={() => handleSelectTab('source')}
-                className="inline-flex min-h-[44px] items-center gap-2.5 rounded-lg text-[17px] font-bold tracking-tight text-[#171717] dark:text-[#EAEAEA] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
-              >
-                <BrandIcon className="h-7 w-7" />
-                <span>ChunkStudio</span>
-              </button>
+              {activeTab === 'guide' ? (
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('source')}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl pr-2 text-[16px] font-semibold tracking-[-0.015em] text-[#141619] dark:text-[#F2F4F6] whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                  <span>Guide &amp; FAQ</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('source')}
+                  className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl text-[17px] font-bold tracking-[-0.022em] text-[#141619] dark:text-[#F2F4F6] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C1E21]/25 dark:focus-visible:ring-white/25"
+                >
+                  <BrandIcon className="h-[26px] w-[26px]" />
+                  <span>ChunkStudio</span>
+                </button>
+              )}
 
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setUpdateModalOpen(true)}
-                  aria-label="Check for updates"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#3A3A3A] transition-colors hover:bg-[#E0E0E0]/70 active:scale-[0.96] dark:text-[#CFCFCF] dark:hover:bg-[#222222]"
-                >
-                  <ArrowDownToLine className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
                   onClick={handleToggleTheme}
                   aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#3A3A3A] transition-colors hover:bg-[#E0E0E0]/70 active:scale-[0.96] dark:text-[#CFCFCF] dark:hover:bg-[#222222]"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/[0.045] text-[#2C3035] transition-colors active:bg-black/[0.09] dark:bg-white/[0.06] dark:text-[#D5D9DF] dark:active:bg-white/[0.11]"
                 >
                   {theme === 'dark' ? (
                     <Sun className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
@@ -1829,39 +2282,170 @@ export default function App() {
                     <Moon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  aria-label="Open options menu"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/[0.045] text-[#2C3035] transition-colors active:bg-black/[0.09] dark:bg-white/[0.06] dark:text-[#D5D9DF] dark:active:bg-white/[0.11]"
+                >
+                  <MoreHorizontal className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+                </button>
               </div>
             </div>
           </header>
 
-          {/* Single-pane focused mobile view with generous breathing room */}
+          {/* Calm, spacious single-pane mobile workspace */}
           <main
             id="workspace"
-            className="mx-auto w-full max-w-lg flex-1 px-4 pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom))]"
+            className="mx-auto w-full max-w-lg flex-1 px-4 pt-4 pb-[calc(5.75rem+env(safe-area-inset-bottom))]"
           >
-            {activeTab === 'source' && sourceSection}
-            {activeTab === 'rules' && (
-              <div className="space-y-5">
-                {splitRulesSection}
-                {aiLimitsSection}
-                {totalChunks > 0 && (
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] px-4 py-3.5 dark:border-[#262626] dark:bg-[#161616]">
-                    <span className="text-[13px] font-medium text-neutral-700 tabular-nums dark:text-neutral-300">
-                      {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ·{' '}
-                      {splitResult.isLossless ? 'Verified' : 'Check failed'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectTab('parts')}
-                      className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#262626] px-4 text-[13px] font-semibold text-[#F4F4F4] active:scale-[0.97] whitespace-nowrap shrink-0 dark:bg-[#D4D4D4] dark:text-[#141414]"
-                    >
-                      <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Parts</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+            {activeTab === 'source' && (
+              <MobileSourceView
+                sourceText={sourceText}
+                sourceFileName={sourceFileName}
+                readingFont={readingFont}
+                uploadError={uploadError}
+                isCalculating={isCalculating}
+                liveInputStats={liveInputStats}
+                activeModeMeta={activeModeMeta}
+                maxLimit={maxLimit}
+                unit={unit}
+                totalChunks={totalChunks}
+                isLossless={splitResult.isLossless}
+                overLimitCount={splitResult.overLimitCount}
+                onChangeText={(val) => {
+                  setSourceText(val);
+                  if (uploadError) setUploadError(null);
+                }}
+                onChangeFileName={setSourceFileName}
+                onChangeFont={setReadingFont}
+                onUploadClick={() => fileInputRef.current?.click()}
+                onLoadSample={handleLoadSample}
+                onNewBlank={handleNewBlank}
+                onClear={handleClear}
+                onGoToRules={() => handleSelectTab('rules')}
+                onGoToParts={() => handleSelectTab('parts')}
+              />
             )}
-            {activeTab === 'parts' && segmentsSection}
+
+            {activeTab === 'rules' && (
+              <MobileRulesView
+                mode={mode}
+                activeModeMeta={activeModeMeta}
+                isSmartLimitMode={isSmartLimitMode}
+                breakStrictness={breakStrictness}
+                equalParts={equalParts}
+                equalPartsInput={equalPartsInput}
+                headingMaxLevel={headingMaxLevel}
+                linesPerChunk={linesPerChunk}
+                linesInput={linesInput}
+                customDelimiter={customDelimiter}
+                delimiterPlacement={delimiterPlacement}
+                packToLimit={packToLimit}
+                unit={unit}
+                maxLimit={maxLimit}
+                limitInput={limitInput}
+                activePresetId={activePresetId}
+                limitControlsNote={limitControlsNote}
+                overlapChars={overlapChars}
+                includeFileHeader={includeFileHeader}
+                includeFileNameInHeader={includeFileNameInHeader}
+                sourceFileName={sourceFileName}
+                splitNamePattern={splitNamePattern}
+                addChatWrapper={addChatWrapper}
+                autoRepairFences={autoRepairFences}
+                fenceModeAvailable={fenceModeAvailable}
+                totalChunks={totalChunks}
+                isLossless={splitResult.isLossless}
+                onSetMode={setMode}
+                onSetBreakStrictness={setBreakStrictness}
+                onEqualPartsChange={handleEqualPartsChange}
+                onEqualPartsBlur={handleEqualPartsBlur}
+                onSelectEqualPartsPreset={(n) => {
+                  setEqualParts(n);
+                  setEqualPartsInput(String(n));
+                }}
+                onSetHeadingMaxLevel={setHeadingMaxLevel}
+                onLinesChange={handleLinesChange}
+                onLinesBlur={handleLinesBlur}
+                onSelectLinesPreset={(n) => {
+                  setLinesPerChunk(n);
+                  setLinesInput(String(n));
+                }}
+                onSetCustomDelimiter={setCustomDelimiter}
+                onSetDelimiterPlacement={setDelimiterPlacement}
+                onTogglePackToLimit={() => setPackToLimit((prev) => !prev)}
+                onSetUnit={setUnit}
+                onSelectPreset={handleSelectPreset}
+                onLimitInputChange={handleLimitInputChange}
+                onLimitInputBlur={handleLimitInputBlur}
+                onSetOverlapChars={setOverlapChars}
+                onToggleFileHeader={() => setIncludeFileHeader((prev) => !prev)}
+                onToggleFileNameInHeader={() => setIncludeFileNameInHeader((prev) => !prev)}
+                onChangeSplitNamePattern={setSplitNamePattern}
+                onToggleChatWrapper={() => setAddChatWrapper((prev) => !prev)}
+                onToggleRepairFences={() => setAutoRepairFences((prev) => !prev)}
+                onGoToParts={() => handleSelectTab('parts')}
+              />
+            )}
+
+            {activeTab === 'parts' && (
+              <MobilePartsView
+                chunks={splitResult.chunks}
+                visibleChunks={visibleChunks}
+                totalChunks={totalChunks}
+                visibleCount={visibleCount}
+                copiedIndices={copiedIndices}
+                copiedCount={copiedCount}
+                recentlyCopiedIndex={recentlyCopiedIndex}
+                collapsedIndices={collapsedIndices}
+                allCollapsed={allCollapsed}
+                allCopied={allCopied}
+                nextUncopiedPart={nextUncopiedPart}
+                unit={unit}
+                maxLimit={maxLimit}
+                readingFont={readingFont}
+                isLossless={splitResult.isLossless}
+                overLimitCount={splitResult.overLimitCount}
+                hardSplitCount={splitResult.hardSplitCount}
+                onCopyChunk={handleCopyChunk}
+                onDownloadChunk={handleDownloadChunk}
+                onToggleCollapse={handleToggleCollapse}
+                onToggleCollapseAll={handleToggleCollapseAll}
+                onDownloadAll={handleDownloadAll}
+                onResetCopied={() => {
+                  setCopiedIndices(new Set());
+                  setRecentlyCopiedIndex(null);
+                  setLiveAnnouncement('Reset copied progress.');
+                }}
+                onCopyNext={handleCopyNextUncopied}
+                onShowMore={() =>
+                  setVisibleCount((prev) => Math.min(totalChunks, prev + VISIBLE_INCREMENT))
+                }
+                onGoToSource={() => handleSelectTab('source')}
+                onLoadSample={handleLoadSample}
+                onUploadClick={() => fileInputRef.current?.click()}
+                setCardRef={setCardRef}
+              />
+            )}
+
+            {activeTab === 'history' && (
+              <HistoryView
+                entries={historyEntries}
+                activeEntryId={activeHistoryId}
+                hasCurrentSource={Boolean(sourceText.trim())}
+                readingFont={readingFont}
+                compact
+                onRestore={handleRestoreHistoryEntry}
+                onArchiveMany={handleArchiveHistoryMany}
+                onDeleteMany={handleDeleteHistoryMany}
+                onClearArchived={handleClearArchivedHistory}
+                onClearAllHistory={handleClearAllHistoryData}
+                onClearCookiesAndPrefs={handleClearCookiesAndPrefs}
+                onStartNew={handleNewBlank}
+              />
+            )}
+
             {activeTab === 'guide' && <GuideAndFaq compact />}
           </main>
 
@@ -1869,7 +2453,19 @@ export default function App() {
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
             partsCount={totalChunks}
+            historyCount={historyEntries.filter((e) => !e.archived).length}
             hasIssue={hasSegmentIssue}
+          />
+
+          <MobileMenuSheet
+            open={mobileMenuOpen}
+            theme={theme}
+            hasSourceText={Boolean(sourceText)}
+            onClose={() => setMobileMenuOpen(false)}
+            onOpenTab={handleSelectTab}
+            onToggleTheme={handleToggleTheme}
+            onOpenUpdates={() => setUpdateModalOpen(true)}
+            onStartNew={handleNewBlank}
           />
         </div>
       )}
@@ -1880,6 +2476,7 @@ export default function App() {
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
             partsCount={totalChunks}
+            historyCount={historyEntries.filter((e) => !e.archived).length}
             hasIssue={hasSegmentIssue}
             theme={theme}
             onToggleTheme={handleToggleTheme}
@@ -1891,31 +2488,33 @@ export default function App() {
             className="min-w-0 flex-1 px-6 py-6 pr-[max(1.5rem,env(safe-area-inset-right))]"
           >
             <div className="mx-auto max-w-[1040px]">
-              <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[#DCDCDC] pb-4 dark:border-[#242424]">
-                <h1 className="text-[22px] font-semibold tracking-tight text-[#1A1A1A] dark:text-[#EAEAEA]">
-                  {activeTab === 'source'
-                    ? 'Split workspace'
-                    : activeTab === 'rules'
-                    ? 'Rules & limits'
-                    : activeTab === 'parts'
-                    ? 'Segments'
-                    : 'Guide & FAQ'}
-                </h1>
-                <div className="flex items-center gap-3 text-[12.5px] text-neutral-500 tabular-nums dark:text-neutral-400">
-                  <span>
-                    {activeModeMeta.label} · {maxLimit.toLocaleString()} {unit === 'bytes' ? 'bytes' : 'chars'}
-                  </span>
-                  {activeTab === 'source' && (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectTab('rules')}
-                      className="inline-flex h-9 items-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#2A2A2A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#D4D4D4] dark:hover:bg-[#242424]"
-                    >
-                      Adjust rules
-                    </button>
-                  )}
+              {activeTab !== 'history' && (
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[#DCDCDC] pb-4 dark:border-[#242424]">
+                  <h1 className="text-[22px] font-semibold tracking-tight text-[#1A1A1A] dark:text-[#EAEAEA]">
+                    {activeTab === 'source'
+                      ? 'Split workspace'
+                      : activeTab === 'rules'
+                      ? 'Rules & limits'
+                      : activeTab === 'parts'
+                      ? 'Segments'
+                      : 'Guide & FAQ'}
+                  </h1>
+                  <div className="flex items-center gap-3 text-[12.5px] text-neutral-500 tabular-nums dark:text-neutral-400">
+                    <span>
+                      {activeModeMeta.label} · {maxLimit.toLocaleString()} {unit === 'bytes' ? 'bytes' : 'chars'}
+                    </span>
+                    {activeTab === 'source' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab('rules')}
+                        className="inline-flex h-9 items-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#2A2A2A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#D4D4D4] dark:hover:bg-[#242424]"
+                      >
+                        Adjust rules
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {activeTab === 'source' && (
                 <div className="grid grid-cols-1 min-[900px]:grid-cols-12 items-start gap-6">
@@ -1955,6 +2554,21 @@ export default function App() {
               )}
 
               {activeTab === 'parts' && <div className="mx-auto max-w-3xl">{segmentsSection}</div>}
+              {activeTab === 'history' && (
+                <HistoryView
+                  entries={historyEntries}
+                  activeEntryId={activeHistoryId}
+                  hasCurrentSource={Boolean(sourceText.trim())}
+                  readingFont={readingFont}
+                  onRestore={handleRestoreHistoryEntry}
+                  onArchiveMany={handleArchiveHistoryMany}
+                  onDeleteMany={handleDeleteHistoryMany}
+                  onClearArchived={handleClearArchivedHistory}
+                  onClearAllHistory={handleClearAllHistoryData}
+                  onClearCookiesAndPrefs={handleClearCookiesAndPrefs}
+                  onStartNew={handleNewBlank}
+                />
+              )}
               {activeTab === 'guide' && <GuideAndFaq compact />}
             </div>
           </main>
@@ -1963,35 +2577,67 @@ export default function App() {
 
       {viewport === 'desktop' && (
         <>
-          {/* Top Bar Contract: Wordmark — 3 clean links — 1 action */}
+          {/* Top Bar Contract: Wordmark — 4 clean links — 1 action */}
           <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/97 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-[#242424] dark:bg-[#101010]/97 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
             <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-5 sm:px-8 lg:px-10">
-              <a
-                href="#workspace"
+              <button
+                type="button"
+                onClick={() => {
+                  setDesktopView('workspace');
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }}
                 className="inline-flex items-center gap-2.5 text-[19px] font-bold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap shrink-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
               >
                 <BrandIcon className="h-6 w-6" />
                 <span>ChunkStudio</span>
-              </a>
+              </button>
 
               <nav
                 aria-label="Primary navigation"
                 className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-600 dark:text-neutral-400"
               >
-                <a
-                  href="#workspace"
-                  className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDesktopView('workspace');
+                    window.scrollTo({ top: 0, behavior: 'auto' });
+                  }}
+                  aria-current={desktopView === 'workspace' ? 'page' : undefined}
+                  className={`transition-colors whitespace-nowrap shrink-0 ${
+                    desktopView === 'workspace'
+                      ? 'text-[#171717] dark:text-[#F0F0F0] font-semibold'
+                      : 'hover:text-neutral-900 dark:hover:text-neutral-100'
+                  }`}
                 >
                   Workspace
-                </a>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDesktopView('history');
+                    window.scrollTo({ top: 0, behavior: 'auto' });
+                  }}
+                  aria-current={desktopView === 'history' ? 'page' : undefined}
+                  className={`transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    desktopView === 'history'
+                      ? 'text-[#171717] dark:text-[#F0F0F0] font-semibold'
+                      : 'hover:text-neutral-900 dark:hover:text-neutral-100'
+                  }`}
+                >
+                  {historyEntries.filter((e) => !e.archived).length > 0
+                    ? `History · ${historyEntries.filter((e) => !e.archived).length}`
+                    : 'History'}
+                </button>
                 <a
                   href="#how-it-works"
+                  onClick={() => setDesktopView('workspace')}
                   className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
                 >
                   Guide
                 </a>
                 <a
                   href="#faq"
+                  onClick={() => setDesktopView('workspace')}
                   className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
                 >
                   FAQ
@@ -2031,34 +2677,54 @@ export default function App() {
             </div>
           </header>
 
-          {/* Main Studio Area */}
-          <main id="workspace" className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-8 sm:pt-10 pb-16">
-            <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div className="max-w-2xl">
-                <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18] text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]">
-                  Lossless text splitter
-                </h1>
-                <p className="mt-2 text-[15px] leading-[1.6] text-neutral-600 dark:text-neutral-400">
-                  Split files, code, and scripts cleanly—then fit AI or TTS limits.
-                </p>
-              </div>
-              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap pb-1">
-                Local only
-              </p>
-            </div>
+          {/* Main Studio or Dedicated History Area */}
+          {desktopView === 'history' ? (
+            <main id="workspace" className="mx-auto min-h-[72svh] max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-9 pb-20">
+              <HistoryView
+                entries={historyEntries}
+                activeEntryId={activeHistoryId}
+                hasCurrentSource={Boolean(sourceText.trim())}
+                readingFont={readingFont}
+                onRestore={handleRestoreHistoryEntry}
+                onArchiveMany={handleArchiveHistoryMany}
+                onDeleteMany={handleDeleteHistoryMany}
+                onClearArchived={handleClearArchivedHistory}
+                onClearAllHistory={handleClearAllHistoryData}
+                onClearCookiesAndPrefs={handleClearCookiesAndPrefs}
+                onStartNew={handleNewBlank}
+              />
+            </main>
+          ) : (
+            <>
+              <main id="workspace" className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-8 sm:pt-10 pb-16">
+                <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                  <div className="max-w-2xl">
+                    <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18] text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]">
+                      Lossless text splitter
+                    </h1>
+                    <p className="mt-2 text-[15px] leading-[1.6] text-neutral-600 dark:text-neutral-400">
+                      Split files, code, and scripts cleanly—then fit AI or TTS limits.
+                    </p>
+                  </div>
+                  <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap pb-1">
+                    Local only
+                  </p>
+                </div>
 
-            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
-              <div className="lg:col-span-6 space-y-6">
-                {sourceSection}
-                {splitRulesSection}
-                {aiLimitsSection}
-              </div>
-              <div className="lg:col-span-6">{segmentsSection}</div>
-            </div>
-          </main>
+                <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+                  <div className="lg:col-span-6 space-y-6">
+                    {sourceSection}
+                    {splitRulesSection}
+                    {aiLimitsSection}
+                  </div>
+                  <div className="lg:col-span-6">{segmentsSection}</div>
+                </div>
+              </main>
 
-          {/* Editorial Guide & FAQ */}
-          <GuideAndFaq />
+              {/* Editorial Guide & FAQ */}
+              <GuideAndFaq />
+            </>
+          )}
 
           {/* Minimal Footer */}
           <footer className="border-t border-[#D6D6D6] dark:border-[#262626]">
@@ -2073,6 +2739,26 @@ export default function App() {
             </div>
           </footer>
         </>
+      )}
+
+      {/* Subtle frosted Undo notification after single-item History deletion */}
+      {undoEntry && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-4 right-4 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-50 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-6 mx-auto flex max-w-sm items-center justify-between gap-3 rounded-[16px] bg-[#1C1E21]/95 px-4 py-2.5 text-[13px] text-[#F2F4F6] shadow-[0_8px_24px_rgba(0,0,0,0.18)] backdrop-blur-md ring-1 ring-white/10 dark:bg-[#EAECEF]/95 dark:text-[#121417] dark:ring-black/10"
+        >
+          <span className="truncate font-medium">
+            Removed {undoEntry.title}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleUndoDelete()}
+            className="inline-flex min-h-[34px] items-center rounded-[10px] bg-white/14 px-3 text-[12.5px] font-semibold tracking-[-0.005em] text-[#FFFFFF] transition-colors active:bg-white/24 whitespace-nowrap shrink-0 dark:bg-black/10 dark:text-[#121417] dark:active:bg-black/18"
+          >
+            Undo
+          </button>
+        </div>
       )}
 
       <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />
