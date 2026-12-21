@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 export const DEFAULT_GITHUB_REPO =
   (import.meta.env?.VITE_GITHUB_REPO as string | undefined)?.trim() || 'chunkstudio/chunkstudio';
 export const GITHUB_REPO_STORAGE_KEY = 'chunkstudio_github_repo';

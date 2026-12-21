@@ -1,6 +1,6 @@
-# ChunkStudio Native Builds (Windows, macOS, Linux, Arch, Android, iOS)
+# ChunkMe Native Builds (Windows, macOS, Linux, Arch, Android, iOS)
 
-ChunkStudio builds natively for **6 platforms** via **Rust + Tauri v2** entirely inside GitHub Actions—no Mac, iPhone, or Android Studio required locally.
+ChunkMe builds natively for **6 platforms** via **Rust + Tauri v2** entirely inside GitHub Actions—no Mac, iPhone, or Android Studio required locally.
 
 ## Platforms Built Automatically
 
@@ -17,7 +17,7 @@ Every release also publishes **`SHA256SUMS.txt`** (verified automatically by the
 
 ## Triggering a Release
 
-1. **Push to `main`** or **push a tag** (`git tag v1.4.0 && git push origin v1.4.0`).
+1. **Push to `main`** or **push a tag** (`git tag v1.5.0 && git push origin v1.5.0`).
 2. Or open **GitHub → Actions → Build & Release → Run workflow**.
 3. Make sure your repository is **public** if you want the in-app **Updates** button to detect and download releases without authentication.
 
@@ -63,16 +63,16 @@ Without Apple secrets, macOS still outputs a working universal `.dmg` (ad-hoc si
 # Linux / macOS
 sha256sum -c SHA256SUMS.txt --ignore-missing
 # Windows PowerShell
-Get-FileHash .\ChunkStudio_* -Algorithm SHA256
+Get-FileHash .\ChunkMe_* -Algorithm SHA256
 ```
 
 ### Install by OS
 - **Windows 11**: Run `*-setup.exe` (or `.msi`).
-- **macOS**: Open `*.dmg` and drag **ChunkStudio** to Applications. First launch of an ad-hoc build: **Right-click → Open** (or `xattr -cr /Applications/ChunkStudio.app`).
+- **macOS**: Open `*.dmg` and drag **ChunkMe** to Applications. First launch of an ad-hoc build: **Right-click → Open** (or `xattr -cr /Applications/ChunkMe.app`).
 - **Arch Linux**: `sudo pacman -U chunkstudio-*.pkg.tar.zst`
-- **Debian / Ubuntu**: `sudo dpkg -i ChunkStudio_*.deb`
-- **Fedora / RHEL**: `sudo rpm -i ChunkStudio-*.rpm`
-- **Android**: Download and open `ChunkStudio_*_android-universal.apk`.
+- **Debian / Ubuntu**: `sudo dpkg -i ChunkMe_*.deb`
+- **Fedora / RHEL**: `sudo rpm -i ChunkMe-*.rpm`
+- **Android**: Download and open `ChunkMe_*_android-universal.apk`.
 - **iOS**: Install signed `.ipa`, or sideload `*-ios-unsigned.ipa` using AltStore or Sideloadly.
 
 ## Local Development (Optional)

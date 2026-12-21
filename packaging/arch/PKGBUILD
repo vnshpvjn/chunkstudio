@@ -1,8 +1,8 @@
-# Maintainer: ChunkStudio <maintainers@chunkstudio.io>
+# Maintainer: ChunkMe <maintainers@chunkstudio.io>
 pkgname=chunkstudio
-pkgver=1.4.0
+pkgver=1.5.0
 pkgrel=1
-pkgdesc='Lossless text, Markdown, code, and script splitter built with Tauri and Rust'
+pkgdesc='Lossless text, code, script, and spreadsheet splitter built with Tauri and Rust'
 arch=('x86_64')
 url='https://github.com/OWNER/REPO'
 license=('MIT')

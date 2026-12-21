@@ -8,8 +8,10 @@ on:
       - 'v*'
     paths:
       - 'src/**'
+      - 'public/**'
       - 'index.html'
       - 'package.json'
+      - 'tsconfig.json'
       - 'vite.config.ts'
       - 'src-tauri/**'
       - 'packaging/**'
@@ -585,7 +587,7 @@ jobs:
               -alias "$KS_ALIAS" \
               -keyalg RSA -keysize 2048 -validity 3650 \
               -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=ChunkStudio, O=ChunkStudio, C=US"
+              -dname "CN=ChunkMe, O=ChunkMe, C=US"
             echo "No ANDROID_KEYSTORE_BASE64 secret set; generated ephemeral CI signing key."
           fi
           cat > "$GITHUB_WORKSPACE/src-tauri/gen/android/keystore.properties" <<EOF
@@ -644,12 +646,13 @@ jobs:
             echo "No Android artifacts found." >&2
             exit 1
           fi
-          for f in dist-android/*release*.apk; do
-            if [ -f "$f" ]; then
-              cp "$f" "dist-android/ChunkStudio_${APP_VERSION}_android-universal.apk"
-              break
-            fi
-          done
+          UNIVERSAL_APK="$(find dist-android -maxdepth 1 -type f -iname '*universal*release*.apk' | head -n 1)"
+          if [ -z "$UNIVERSAL_APK" ]; then
+            UNIVERSAL_APK="$(find dist-android -maxdepth 1 -type f -iname '*release*.apk' | head -n 1)"
+          fi
+          if [ -n "$UNIVERSAL_APK" ]; then
+            cp "$UNIVERSAL_APK" "dist-android/ChunkMe_${APP_VERSION}_android-universal.apk"
+          fi
           (cd dist-android && sha256sum * > /tmp/SHA256SUMS-android.txt)
           mv /tmp/SHA256SUMS-android.txt dist-android/SHA256SUMS-android.txt
           cat dist-android/SHA256SUMS-android.txt
@@ -742,7 +745,7 @@ jobs:
             mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
             cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/profile.mobileprovision"
             npx --yes @tauri-apps/cli@^2 ios build --ci --export-method ad-hoc
-            find src-tauri/gen/apple/build -name "*.ipa" -exec cp {} "dist-ios/ChunkStudio_${APP_VERSION}_ios.ipa" \;
+            find src-tauri/gen/apple/build -name "*.ipa" -exec cp {} "dist-ios/ChunkMe_${APP_VERSION}_ios.ipa" \;
           else
             echo "No Apple Developer certificate secrets set; building unsigned sideloadable IPA..."
             npx --yes @tauri-apps/cli@^2 ios build --ci --build-number 1 --no-sign
@@ -756,7 +759,7 @@ jobs:
             STAGE="$RUNNER_TEMP/ipa-stage/Payload"
             mkdir -p "$STAGE"
             cp -R "$APP_DIR" "$STAGE/"
-            (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/dist-ios/ChunkStudio_${APP_VERSION}_ios-unsigned.ipa" Payload)
+            (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/dist-ios/ChunkMe_${APP_VERSION}_ios-unsigned.ipa" Payload)
           fi
           (cd dist-ios && shasum -a 256 * > "$RUNNER_TEMP/SHA256SUMS-ios.txt")
           mv "$RUNNER_TEMP/SHA256SUMS-ios.txt" dist-ios/SHA256SUMS-ios.txt
@@ -842,7 +845,7 @@ jobs:
             if (Object.keys(platforms).length > 0) {
               const manifest = {
                 version: tag,
-                notes: 'ChunkStudio ' + tag + ' multi-platform release.',
+                notes: 'ChunkMe ' + tag + ' multi-platform release.',
                 pub_date: new Date().toISOString(),
                 platforms,
               };
@@ -865,11 +868,11 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.name }}
           target_commitish: ${{ github.sha }}
-          name: ChunkStudio ${{ steps.tag.outputs.name }}
+          name: ChunkMe ${{ steps.tag.outputs.name }}
           files: release-assets/*
           generate_release_notes: true
           body: |
-            ## ChunkStudio Multi-Platform Release (${{ steps.tag.outputs.name }})
+            ## ChunkMe Multi-Platform Release (${{ steps.tag.outputs.name }})
 
             Built with **Rust + Tauri v2** — fast, lightweight, verified via `SHA256SUMS.txt`.
 
@@ -878,8 +881,8 @@ jobs:
             - **MSI (`*.msi`)** — standard Windows installer.
 
             ### macOS (Apple Silicon + Intel Universal)
-            - **Universal DMG (`*.dmg`)** — drag **ChunkStudio.app** to Applications.
-            - For ad-hoc signed builds, first launch may require **Right-click → Open** (or `xattr -cr /Applications/ChunkStudio.app`).
+            - **Universal DMG (`*.dmg`)** — drag **ChunkMe.app** to Applications.
+            - For ad-hoc signed builds, first launch may require **Right-click → Open** (or `xattr -cr /Applications/ChunkMe.app`).
 
             ### Arch Linux
             ```bash
@@ -887,12 +890,12 @@ jobs:
             ```
 
             ### Other Linux Distributions
-            - AppImage: `chmod +x ChunkStudio_*.AppImage && ./ChunkStudio_*.AppImage`
-            - Debian/Ubuntu: `sudo dpkg -i ChunkStudio_*.deb`
-            - Fedora/RHEL: `sudo rpm -i ChunkStudio-*.rpm`
+            - AppImage: `chmod +x ChunkMe_*.AppImage && ./ChunkMe_*.AppImage`
+            - Debian/Ubuntu: `sudo dpkg -i ChunkMe_*.deb`
+            - Fedora/RHEL: `sudo rpm -i ChunkMe-*.rpm`
 
             ### Android
-            - Download `ChunkStudio_*_android-universal.apk` and open it to install (allow "Install unknown apps" if prompted).
+            - Download `ChunkMe_*_android-universal.apk` and open it to install (allow "Install unknown apps" if prompted).
             - `.aab` is also attached for Google Play Console uploads.
 
             ### iOS (iPhone / iPad)

@@ -20,13 +20,9 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  DELIMITER_QUICK_PICKS,
   LIMIT_PRESETS,
-  OVERLAP_OPTIONS,
   SAMPLE_TEXT,
-  SMART_SPLIT_MODES,
   SPLIT_MODES,
-  STRUCTURAL_SPLIT_MODES,
 } from './data/presetsAndSamples';
 import { GITHUB_REPO_STORAGE_KEY } from './data/appConfig';
 import {
@@ -65,11 +61,18 @@ import { MobileNavBar, type AppTab } from './components/MobileNavBar';
 import {
   MobileMenuSheet,
   MobilePartsView,
-  MobileRulesView,
   MobileSourceView,
 } from './components/MobileWorkspace';
+import { RulesPanel } from './components/RulesPanel';
 import { TabletSidebar } from './components/TabletSidebar';
 import { HistoryView } from './components/HistoryView';
+import { SheetPartsPanel, SheetRulesPanel, SheetSourcePanel } from './components/SheetPanels';
+import { useSheetWorkspace } from './hooks/useSheetWorkspace';
+import {
+  SPREADSHEET_BINARY_RE,
+  detectShouldUseSheetMode,
+  detectTextContentLabel,
+} from './utils/sheetSplitter';
 import { useViewportMode } from './hooks/useViewportMode';
 
 const INITIAL_VISIBLE_SEGMENTS = 30;
@@ -78,7 +81,7 @@ const THEME_STORAGE_KEY = 'chunkstudio_theme';
 const FONT_STORAGE_KEY = 'chunkstudio_reading_font';
 const PREFS_STORAGE_KEY = 'chunkstudio_prefs_v1';
 const FIRST_LAUNCH_STORAGE_KEY = 'chunkstudio_first_launch_done';
-const SUPPORTED_EXTENSIONS = '.txt,.md,.markdown,.py,.ts,.tsx,.js,.jsx,.json,.srt,.vtt,.csv,.log';
+const SUPPORTED_EXTENSIONS = '.txt,.md,.markdown,.py,.ts,.tsx,.js,.jsx,.json,.srt,.vtt,.csv,.tsv,.xlsx,.xls,.ods,.html,.htm,.log';
 
 interface SavedSplitPrefs {
   mode: SplitMode;
@@ -175,6 +178,7 @@ export default function App() {
   const viewport = useViewportMode();
   const [activeTab, setActiveTab] = useState<AppTab>('source');
   const [desktopView, setDesktopView] = useState<'workspace' | 'history'>('workspace');
+  const [sourceKindMode, setSourceKindMode] = useState<'auto' | 'text' | 'sheet'>('auto');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Show sample data ONLY once on very first install; every reopen starts blank & ready
@@ -599,6 +603,28 @@ export default function App() {
     }
   };
 
+  const handleResetRulesDefaults = useCallback(() => {
+    setMode('all');
+    setUnit('chars');
+    setMaxLimit(1200);
+    setLimitInput('1200');
+    setOverlapChars(0);
+    setBreakStrictness('natural');
+    setIncludeFileHeader(true);
+    setIncludeFileNameInHeader(true);
+    setSplitNamePattern('Part');
+    setAddChatWrapper(false);
+    setAutoRepairFences(false);
+    setPackToLimit(false);
+    setHeadingMaxLevel(2);
+    setEqualParts(3);
+    setEqualPartsInput('3');
+    setLinesPerChunk(100);
+    setLinesInput('100');
+    setCustomDelimiter('---');
+    setDelimiterPlacement('end');
+  }, []);
+
   const currentSettingsSnapshot = useMemo<HistorySettingsSnapshot>(
     () => ({
       mode,
@@ -722,6 +748,64 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyReady, debouncedText, sourceFileName, currentSettingsSnapshot]);
 
+  const handleSaveSheetCsvHistory = useCallback(
+    (csv: string, name: string) => {
+      void persistSnapshotToHistory(csv, name, 'upload', { forceNew: true });
+    },
+    [persistSnapshotToHistory]
+  );
+
+  const sheet = useSheetWorkspace({
+    onSaveToHistory: handleSaveSheetCsvHistory,
+    onAnnounce: setLiveAnnouncement,
+  });
+
+  // Determine active workspace kind ('text' vs 'sheet') automatically or by explicit user lock
+  const autoDetectedSheet = useMemo(() => {
+    if (sheet.isBinarySource && sheet.workbook) return true;
+    return detectShouldUseSheetMode(sourceText, sourceFileName);
+  }, [sheet.isBinarySource, sheet.workbook, sourceFileName, sourceText]);
+
+  const activeWorkspaceKind: 'text' | 'sheet' =
+    sourceKindMode === 'sheet'
+      ? 'sheet'
+      : sourceKindMode === 'text'
+      ? 'text'
+      : autoDetectedSheet
+      ? 'sheet'
+      : 'text';
+
+  const detectedTextMeta = useMemo(() => {
+    return detectTextContentLabel(sourceText, sourceFileName);
+  }, [sourceFileName, sourceText]);
+
+  // Keep sheet parser aligned when Auto or Sheet mode displays text-based table content
+  useEffect(() => {
+    if (activeWorkspaceKind !== 'sheet') return;
+    if (sheet.isBinarySource) return;
+    if (sourceText !== sheet.pasteText) {
+      sheet.syncFromText(sourceText, sourceFileName, { keepDelimiter: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWorkspaceKind, sourceText, sourceFileName]);
+
+  const handleSelectWorkspaceKind = useCallback(
+    (next: 'auto' | 'text' | 'sheet') => {
+      setSourceKindMode(next);
+      if (next === 'sheet' && !sheet.isBinarySource && sourceText.trim()) {
+        sheet.syncFromText(sourceText, sourceFileName);
+      }
+      if (next === 'text') {
+        setLiveAnnouncement('Switched to Text workspace tools.');
+      } else if (next === 'sheet') {
+        setLiveAnnouncement('Switched to Sheet and Table workspace tools.');
+      } else {
+        setLiveAnnouncement('Auto content detection enabled.');
+      }
+    },
+    [sheet, sourceFileName, sourceText]
+  );
+
   const applyNewSourceImmediate = useCallback((nextText: string, fileName: string) => {
     setSourceText(nextText);
     setDebouncedText(nextText);
@@ -734,6 +818,8 @@ export default function App() {
     activeHistoryIdRef.current = null;
     setActiveHistoryId(null);
     activeSourceTypeRef.current = 'sample';
+    sheet.clearSheet();
+    setSourceKindMode('auto');
     applyNewSourceImmediate(SAMPLE_TEXT, 'documentation-guide.md');
     setMaxLimit(1200);
     setLimitInput('1200');
@@ -750,6 +836,8 @@ export default function App() {
     setActiveHistoryId(null);
     activeSourceTypeRef.current = 'paste';
     skipNextAutoSaveRef.current = true;
+    sheet.clearSheet();
+    setSourceKindMode('auto');
     applyNewSourceImmediate('', '');
     setCopiedIndices(new Set());
     setRecentlyCopiedIndex(null);
@@ -766,10 +854,12 @@ export default function App() {
     setActiveHistoryId(null);
     activeSourceTypeRef.current = 'paste';
     skipNextAutoSaveRef.current = true;
+    sheet.clearSheet();
+    setSourceKindMode('auto');
     applyNewSourceImmediate('', '');
     setCopiedIndices(new Set());
     setRecentlyCopiedIndex(null);
-    setLiveAnnouncement('Cleared editor. Saved history is unchanged.');
+    setLiveAnnouncement('Cleared workspace. Saved history is unchanged.');
   };
 
   const handleRestoreHistoryEntry = useCallback(
@@ -800,6 +890,8 @@ export default function App() {
       setAddChatWrapper(s.addChatWrapper);
       setAutoRepairFences(s.autoRepairFences);
 
+      sheet.clearSheet();
+      setSourceKindMode('auto');
       applyNewSourceImmediate(entry.content, entry.fileName);
       setCopiedIndices(new Set());
       setRecentlyCopiedIndex(null);
@@ -812,7 +904,7 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'auto' });
       setLiveAnnouncement(`Opened ${entry.title} from history.`);
     },
-    [applyNewSourceImmediate, viewport]
+    [applyNewSourceImmediate, sheet, viewport]
   );
 
   const handleArchiveHistoryMany = useCallback(async (ids: string[], archived: boolean) => {
@@ -908,6 +1000,20 @@ export default function App() {
 
   const readFileIntoEditor = useCallback(
     (file: File) => {
+      if (SPREADSHEET_BINARY_RE.test(file.name)) {
+        setUploadError(null);
+        setSourceKindMode('auto');
+        setSourceFileName(file.name);
+        setSourceText('');
+        setDebouncedText('');
+        void sheet.loadSpreadsheetFile(file).then((ok) => {
+          if (ok) {
+            if (viewport !== 'desktop') setActiveTab('source');
+            else setDesktopView('workspace');
+          }
+        });
+        return;
+      }
       if (file.size > 5 * 1024 * 1024) {
         setUploadError('File exceeds 5 MB limit.');
         return;
@@ -925,7 +1031,12 @@ export default function App() {
         setActiveHistoryId(null);
         activeSourceTypeRef.current = 'upload';
         skipNextAutoSaveRef.current = true;
+        sheet.clearSheet();
+        setSourceKindMode('auto');
         applyNewSourceImmediate(decoded, file.name);
+        if (detectShouldUseSheetMode(decoded, file.name)) {
+          sheet.syncFromText(decoded, file.name);
+        }
         if (decoded.trim()) {
           void persistSnapshotToHistory(decoded, file.name, 'upload', { forceNew: true });
         }
@@ -936,7 +1047,7 @@ export default function App() {
       };
       reader.readAsArrayBuffer(file);
     },
-    [applyNewSourceImmediate, persistSnapshotToHistory]
+    [applyNewSourceImmediate, persistSnapshotToHistory, sheet, viewport]
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -991,7 +1102,7 @@ export default function App() {
     (chunk: SplitChunk) => {
       const cleanSource = sourceFileName.trim();
       const dotIdx = cleanSource.lastIndexOf('.');
-      const base = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkstudio';
+      const base = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkme';
       const safeLabel = chunk.splitLabel
         .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
         .replace(/\s+/g, '-')
@@ -1010,13 +1121,13 @@ export default function App() {
     if (splitResult.chunks.length === 0) return;
     const cleanSource = sourceFileName.trim();
     const dotIdx = cleanSource.lastIndexOf('.');
-    const rawBase = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkstudio';
+    const rawBase = dotIdx > 0 ? cleanSource.slice(0, dotIdx) : cleanSource || 'chunkme';
     const base =
       rawBase
         .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
         .replace(/\s+/g, '-')
         .replace(/-+/g, '-')
-        .replace(/^[.-]+|[.-]+$/g, '') || 'chunkstudio';
+        .replace(/^[.-]+|[.-]+$/g, '') || 'chunkme';
     const bundle = splitResult.chunks
       .map((chunk) => `===== ${chunk.splitLabel} =====\n${chunk.formattedContent}`)
       .join('\n\n');
@@ -1040,17 +1151,15 @@ export default function App() {
     const ok = await copyToClipboard(nextChunk.formattedContent);
     if (ok) {
       markCopied(nextChunk.index, nextChunk.total);
-      window.requestAnimationFrame(() => {
-        const el = cardRefs.current.get(nextChunk.index);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
-      });
     }
   };
 
   const copyNextRef = useRef<() => void>(() => {});
   copyNextRef.current = () => {
+    if (activeWorkspaceKind === 'sheet') {
+      if (sheet.totalParts > 0) void sheet.handleCopyNext();
+      return;
+    }
     if (splitResult.chunks.length > 0) {
       void handleCopyNextUncopied();
     }
@@ -1130,7 +1239,79 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  const hasSegmentIssue = !splitResult.isLossless || splitResult.overLimitCount > 0;
+  const hasSegmentIssue =
+    activeWorkspaceKind === 'sheet'
+      ? !sheet.splitResult.isLossless || sheet.splitResult.overLimitCount > 0
+      : !splitResult.isLossless || splitResult.overLimitCount > 0;
+  const activePartsCount = activeWorkspaceKind === 'sheet' ? sheet.totalParts : totalChunks;
+
+  const detectedStatusText =
+    activeWorkspaceKind === 'sheet'
+      ? sheet.workbook
+        ? `${sheet.formatLabel}${
+            sheet.workbook.sheets.length > 1 ? ` · ${sheet.workbook.sheets.length} sheets` : ''
+          }`
+        : 'Table tools active'
+      : sourceText.trim()
+      ? detectedTextMeta.label
+      : 'Auto detects text, code, CSV, Excel';
+
+  const workspaceModeToolbar = (
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div
+        role="group"
+        aria-label="Workspace content mode"
+        className="inline-flex shrink-0 rounded-[10px] bg-[#ECEEF0] p-[3px] dark:bg-[#22252A]"
+      >
+        {(
+          [
+            { id: 'auto' as const, label: 'Auto' },
+            { id: 'text' as const, label: 'Text' },
+            { id: 'sheet' as const, label: 'Sheet' },
+          ] as const
+        ).map((opt) => {
+          const isSelected = sourceKindMode === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => handleSelectWorkspaceKind(opt.id)}
+              aria-pressed={isSelected}
+              className={`${
+                viewport === 'mobile' ? 'min-h-[32px] px-3 text-[12px]' : 'min-h-[28px] px-2.5 text-[12px]'
+              } whitespace-nowrap rounded-[8px] font-medium transition-all duration-150 ${
+                isSelected
+                  ? 'bg-[#FFFFFF] text-[#141619] shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:bg-[#353A42] dark:text-[#F3F5F7] dark:shadow-none'
+                  : 'text-[#626870] hover:text-[#181A1D] dark:text-[#8E95A0] dark:hover:text-[#E5E8EC]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <span className="truncate text-[12px] font-medium text-[#6B717A] tabular-nums dark:text-[#868D97]">
+        {sourceKindMode === 'auto'
+          ? detectedStatusText
+          : `${activeWorkspaceKind === 'sheet' ? 'Sheet' : 'Text'} locked · ${detectedStatusText}`}
+      </span>
+    </div>
+  );
+
+  const handleSheetPasteTextChange = useCallback(
+    (val: string) => {
+      setSourceText(val);
+      if (uploadError) setUploadError(null);
+      if (!val.trim()) {
+        sheet.clearSheet();
+        if (sourceKindMode === 'auto') setSourceFileName('');
+        return;
+      }
+      sheet.handlePasteChange(val, sourceFileName);
+    },
+    [sheet, sourceFileName, sourceKindMode, uploadError]
+  );
 
   const sourceSection = (
             <section
@@ -1138,22 +1319,22 @@ export default function App() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`overflow-hidden rounded-xl border bg-[#FBFBFB] shadow-none lg:shadow-[0_1px_4px_rgba(0,0,0,0.06)] transition-colors duration-150 dark:bg-[#1C1C1C] dark:shadow-none lg:dark:shadow-[0_6px_20px_rgba(0,0,0,0.4)] ${
+              className={`overflow-hidden rounded-[20px] bg-[#FAFAFA] transition-shadow duration-150 dark:bg-[#17191C] ${
                 isDraggingFile
-                  ? 'border-neutral-900 ring-2 ring-neutral-900/15 dark:border-neutral-200 dark:ring-white/15'
-                  : 'border-[#D8D8D8] dark:border-[#2A2A2A]'
+                  ? 'ring-2 ring-[#181A1D]/30 dark:ring-white/30'
+                  : 'ring-1 ring-black/[0.055] dark:ring-white/[0.07]'
               }`}
             >
               {/* Editor Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 border-b border-[#E5E5E5] bg-[#F4F4F4] px-4 sm:px-5 py-3 dark:border-[#262626] dark:bg-[#161616]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-black/[0.055] px-4 py-3 sm:px-5 dark:border-white/[0.06]">
                 <div className="flex min-w-0 items-center gap-2">
                   <h2
                     id="step-source-heading"
-                    className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                    className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.012em] text-[#141619] dark:text-[#F2F4F6]"
                   >
                     <label htmlFor="source-textarea" className="cursor-pointer">
                       {viewport === 'desktop' && (
-                        <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
+                        <span className="mr-2 font-mono text-[12px] text-[#858C96] tabular-nums dark:text-[#6B727C]">
                           01.
                         </span>
                       )}
@@ -1162,28 +1343,21 @@ export default function App() {
                   </h2>
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept={SUPPORTED_EXTENSIONS}
-                    onChange={handleFileChange}
-                    className="hidden"
-                  />
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg border border-[#CFCFCF] bg-[#FAFAFA] px-3.5 lg:px-3 text-[13px] lg:text-xs font-semibold text-[#1F1F1F] transition-colors hover:bg-neutral-50 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:hover:bg-neutral-800"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#ECEEF0] px-3 text-[12.5px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36] dark:focus-visible:ring-white/25"
                   >
-                    <Upload className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                    <Upload className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                     <span>Upload</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleLoadSample}
-                    className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg px-3 lg:px-2.5 text-[13px] lg:text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#ECEEF0] px-3 text-[12.5px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36] dark:focus-visible:ring-white/25"
                   >
-                    <FileText className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                    <FileText className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                     <span>Sample</span>
                   </button>
                   {sourceText && (
@@ -1192,9 +1366,9 @@ export default function App() {
                       onClick={handleNewBlank}
                       aria-label="Start new blank file"
                       title="Save current to history and start blank"
-                      className="inline-flex h-10 w-10 sm:w-auto sm:px-3 lg:h-9 lg:px-2.5 items-center justify-center gap-1.5 rounded-lg text-[13px] lg:text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-200/60 hover:text-neutral-900 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white"
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#ECEEF0] text-[12.5px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 sm:w-auto sm:px-3 dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36] dark:focus-visible:ring-white/25"
                     >
-                      <FilePlus2 className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                      <FilePlus2 className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                       <span className="hidden sm:inline">New</span>
                     </button>
                   )}
@@ -1203,12 +1377,17 @@ export default function App() {
                     onClick={handleClear}
                     disabled={!sourceText}
                     aria-label="Clear source text"
-                    className="inline-flex h-10 w-10 sm:w-auto sm:px-3 lg:h-9 lg:px-2.5 items-center justify-center gap-1.5 rounded-lg text-[13px] lg:text-xs font-medium text-neutral-600 transition-colors hover:bg-[#F9F2F2] hover:text-[#863838] active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:text-neutral-300 dark:hover:bg-[#231515] dark:hover:text-[#E2A1A1]"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#F5EBEB] text-[12.5px] font-medium text-[#8A2E2E] transition-colors hover:bg-[#EEDEDE] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8A2E2E]/25 sm:w-auto sm:px-3 dark:bg-[#2B1A1A] dark:text-[#E69A9A] dark:hover:bg-[#362020]"
                   >
-                    <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                    <Trash2 className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
                     <span className="hidden sm:inline">Clear</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Unified Auto / Text / Sheet selector bar */}
+              <div className="border-b border-black/[0.055] px-4 py-2.5 sm:px-5 dark:border-white/[0.06]">
+                {workspaceModeToolbar}
               </div>
 
               {/* Spacious Comfortable Textarea */}
@@ -1221,9 +1400,9 @@ export default function App() {
                     setSourceText(e.target.value);
                     if (uploadError) setUploadError(null);
                   }}
-                  placeholder="Paste text or drop a file (.txt, .md, .srt, .py, .ts)…"
+                  placeholder="Paste text, notes, code, CSV, or Excel table — or drop a file…"
                   spellCheck={false}
-                  className={`block w-full resize-y bg-transparent px-4 sm:px-5 py-4.5 sm:py-5 lg:py-4 text-[16px] lg:text-[14px] leading-[1.68] text-[#1A1A1A] placeholder:text-[#8A8A8A] focus:outline-none dark:text-[#E2E2E2] dark:placeholder:text-[#666666] ${
+                  className={`block w-full resize-y bg-transparent px-4 py-4 text-[16px] leading-[1.68] text-[#141619] placeholder:text-[#8D939C] focus:outline-none sm:px-5 lg:text-[14px] dark:text-[#F0F2F5] dark:placeholder:text-[#5C636D] ${
                     viewport === 'mobile'
                       ? 'h-[calc(100svh-21.5rem)] min-h-[220px] max-h-[420px]'
                       : viewport === 'tablet'
@@ -1232,803 +1411,159 @@ export default function App() {
                   } ${readingFont === 'mono' ? 'font-mono' : 'font-sans'}`}
                 />
                 {isDraggingFile && (
-                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-neutral-100/92 text-sm font-semibold text-neutral-900 dark:bg-[#1A1A1A]/92 dark:text-neutral-100">
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#FAFAFA]/92 text-[14px] font-semibold text-[#141619] dark:bg-[#17191C]/92 dark:text-[#F2F4F6]">
                     Drop file to load
                   </div>
                 )}
               </div>
 
               {uploadError && (
-                <div className="flex items-center gap-2 border-t border-[#E2D5C1] bg-[#FAF6F0] px-4 sm:px-5 py-3 text-[13px] lg:text-xs text-[#6B4B20] dark:border-[#3D3122] dark:bg-[#1A1510] dark:text-[#D9B88C]">
+                <div className="mx-4 mb-3 flex items-center gap-2 rounded-[12px] bg-[#F5ECDF] px-3.5 py-2.5 text-[12.5px] font-medium text-[#805216] dark:bg-[#281E12] dark:text-[#E4B675]">
                   <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{uploadError}</span>
                 </div>
               )}
 
-              {/* Single-line Source File Name Input */}
-              <div className="flex items-center gap-3 border-t border-[#E5E5E5] bg-[#F7F7F7] px-4 sm:px-5 py-3 lg:py-2.5 dark:border-[#262626] dark:bg-[#181818]">
-                <label
-                  htmlFor="source-file-name-input"
-                  className="shrink-0 text-[13px] lg:text-xs font-medium text-neutral-600 dark:text-neutral-400 whitespace-nowrap"
-                >
-                  File name
-                </label>
-                <input
-                  id="source-file-name-input"
-                  type="text"
-                  value={sourceFileName}
-                  onChange={(e) => setSourceFileName(e.target.value)}
-                  placeholder="document.txt"
-                  spellCheck={false}
-                  className="h-10 lg:h-8 w-full min-w-0 rounded-lg lg:rounded-md border border-[#D4D4D4] bg-[#FBFBFB] px-3 lg:px-2.5 font-mono text-[16px] lg:text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#2E2E2E] dark:bg-[#1F1F1F] dark:text-[#E2E2E2] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
-                />
-              </div>
-
-              {/* Editor Footer: Calm Unboxed Counters + Reading Font Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E5E5] bg-[#F4F4F4] px-4 sm:px-5 py-3 lg:py-2.5 dark:border-[#262626] dark:bg-[#151515]">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] lg:text-xs text-neutral-600 dark:text-neutral-400 tabular-nums">
-                  <span>{liveInputStats.chars.toLocaleString()} chars</span>
-                  <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
-                    ·
-                  </span>
-                  <span>{liveInputStats.bytes.toLocaleString()} bytes</span>
-                  <span className="text-neutral-300 dark:text-neutral-600" aria-hidden="true">
-                    ·
-                  </span>
-                  <span>{liveInputStats.words.toLocaleString()} words</span>
-                  <span className="text-neutral-300 dark:text-neutral-600 hidden sm:inline" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="hidden sm:inline">{liveInputStats.lines.toLocaleString()} lines</span>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`text-xs font-medium text-neutral-600 dark:text-neutral-300 transition-opacity duration-150 ${
-                      isCalculating ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                    }`}
+              {/* Integrated File Name + Reading Font Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.055] px-4 py-2.5 sm:px-5 dark:border-white/[0.06]">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <label
+                    htmlFor="source-file-name-input"
+                    className="shrink-0 whitespace-nowrap text-[12px] font-medium text-[#6B717A] dark:text-[#868D97]"
                   >
-                    Updating…
-                  </span>
-
-                  {/* Subtle Reading Font Comfort Switch */}
-                  <div
-                    role="group"
-                    aria-label="Text reading font"
-                    className="inline-flex rounded-lg lg:rounded-md bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setReadingFont('mono')}
-                      aria-pressed={readingFont === 'mono'}
-                      className={`min-h-[34px] lg:min-h-0 rounded-[6px] lg:rounded-[4px] px-3 lg:px-2 py-1 lg:py-0.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                        readingFont === 'mono'
-                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      Mono
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setReadingFont('sans')}
-                      aria-pressed={readingFont === 'sans'}
-                      className={`min-h-[34px] lg:min-h-0 rounded-[6px] lg:rounded-[4px] px-3 lg:px-2 py-1 lg:py-0.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                        readingFont === 'sans'
-                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      Sans
-                    </button>
-                  </div>
-                </div>
-              </div>
-              {viewport === 'mobile' && totalChunks > 0 && (
-                <div className="flex items-center justify-between gap-3 border-t border-[#E5E5E5] bg-[#FBFBFB] px-4 py-3.5 dark:border-[#262626] dark:bg-[#191919]">
-                  <span className="inline-flex items-center gap-2 text-[13px] font-medium text-neutral-700 tabular-nums dark:text-neutral-300">
-                    {splitResult.isLossless ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#37614E] dark:text-[#78B097]" aria-hidden="true" />
-                    ) : (
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-[#8C3B3B] dark:text-[#DC9494]" aria-hidden="true" />
-                    )}
-                    <span>
-                      {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ready
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab('parts')}
-                    className="inline-flex h-11 items-center gap-2 rounded-lg bg-[#262626] px-4.5 text-[13.5px] font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] active:scale-[0.97] whitespace-nowrap shrink-0 dark:bg-[#D4D4D4] dark:text-[#141414]"
-                  >
-                    <span>View parts</span>
-                    <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  </button>
-                </div>
-              )}
-            </section>
-  );
-
-  const splitRulesSection = (
-            <section
-              aria-labelledby="step-rules-heading"
-              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
-            >
-              {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 lg:py-3.5">
-                <h2
-                  id="step-rules-heading"
-                  className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
-                >
-                  {viewport === 'desktop' && (
-                    <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                      02.
-                    </span>
-                  )}
-                  Split rules
-                </h2>
-
-                {isSmartLimitMode && (
-                  <div
-                    role="group"
-                    aria-label="Break balance preference"
-                    className="inline-flex rounded-lg bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setBreakStrictness('natural')}
-                      aria-pressed={breakStrictness === 'natural'}
-                      className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                        breakStrictness === 'natural'
-                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      Natural
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBreakStrictness('tight')}
-                      aria-pressed={breakStrictness === 'tight'}
-                      className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                        breakStrictness === 'tight'
-                          ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                          : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      Tight
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Split Modes (File-first arrangement) */}
-              <div className="p-4 sm:p-5 space-y-5">
-                <div className="space-y-2.5">
-                  <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                    Content
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {SMART_SPLIT_MODES.map((m) => {
-                      const isActive = mode === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setMode(m.id)}
-                          aria-pressed={isActive}
-                          className={`min-h-[42px] lg:min-h-[38px] rounded-lg border px-3.5 lg:px-3 text-[13.5px] lg:text-[13px] font-medium transition-colors duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                            isActive
-                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
-                              : 'border-[#D6D6D6] bg-transparent text-[#444444] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#B8B8B8] dark:hover:bg-[#222222]'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                    File name
+                  </label>
+                  <input
+                    id="source-file-name-input"
+                    type="text"
+                    value={sourceFileName}
+                    onChange={(e) => setSourceFileName(e.target.value)}
+                    placeholder="document.txt"
+                    spellCheck={false}
+                    className="h-8 w-full min-w-[120px] rounded-[9px] bg-[#ECEEF0]/80 px-2.5 font-mono text-[13px] text-[#141619] placeholder:text-[#8D939C] focus:outline-none focus:ring-2 focus:ring-[#181A1D]/20 dark:bg-[#22252A] dark:text-[#EAECEF] dark:placeholder:text-[#5E6570] dark:focus:ring-white/25"
+                  />
                 </div>
 
-                <div className="space-y-2.5">
-                  <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                    Structure
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {STRUCTURAL_SPLIT_MODES.map((m) => {
-                      const isActive = mode === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setMode(m.id)}
-                          aria-pressed={isActive}
-                          className={`min-h-[42px] lg:min-h-[38px] rounded-lg border px-3.5 lg:px-3 text-[13.5px] lg:text-[13px] font-medium transition-colors duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                            isActive
-                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F4F4F4] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
-                              : 'border-[#D6D6D6] bg-transparent text-[#444444] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#B8B8B8] dark:hover:bg-[#222222]'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <p className="text-[13.5px] lg:text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-400">
-                  {activeModeMeta.description}
-                </p>
-
-                {/* Contextual Rule Options — quiet borderless tonal wells */}
-                {mode === 'equal' && (
-                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-3.5 dark:bg-[#111111]">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <label
-                        htmlFor="equal-parts-input"
-                        className="text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
-                      >
-                        Parts
-                      </label>
-                      <input
-                        id="equal-parts-input"
-                        type="number"
-                        min={2}
-                        max={50}
-                        value={equalPartsInput}
-                        onChange={(e) => handleEqualPartsChange(e.target.value)}
-                        onBlur={handleEqualPartsBlur}
-                        className="h-10 lg:h-9 w-24 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-[16px] lg:text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
-                      {[2, 3, 4, 5, 6, 8, 10].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => {
-                            setEqualParts(n);
-                            setEqualPartsInput(String(n));
-                          }}
-                          aria-pressed={equalParts === n}
-                          className={`h-10 min-w-[44px] lg:h-8 lg:min-w-[40px] rounded-md border px-2.5 text-[13px] lg:text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                            equalParts === n
-                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
-                              : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#333333] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {mode === 'heading' && (
-                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-4 dark:bg-[#111111]">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <span className="text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
-                        Depth
-                      </span>
-                      <div
-                        role="group"
-                        aria-label="Heading level depth"
-                        className="inline-flex rounded-lg bg-[#DEDEDE] p-0.5 dark:bg-[#1B1B1B]"
-                      >
-                        {([
-                          { level: 1 as const, label: 'H1' },
-                          { level: 2 as const, label: 'H1–H2' },
-                          { level: 3 as const, label: 'H1–H3' },
-                        ]).map((opt) => (
-                          <button
-                            key={opt.level}
-                            type="button"
-                            onClick={() => setHeadingMaxLevel(opt.level)}
-                            aria-pressed={headingMaxLevel === opt.level}
-                            className={`min-h-[36px] lg:min-h-0 rounded-md px-3 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                              headingMaxLevel === opt.level
-                                ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2E2E2E] dark:text-[#E5E5E5]'
-                                : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <label className="flex min-h-[44px] lg:min-h-0 items-center justify-between gap-4 cursor-pointer pt-0.5">
-                      <span className="text-[13.5px] lg:text-[13px] text-neutral-700 dark:text-neutral-300">
-                        Group up to limit
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={packToLimit}
-                        onClick={() => setPackToLimit((prev) => !prev)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                          packToLimit ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
-                            packToLimit ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
-                          }`}
-                        />
-                      </button>
-                    </label>
-                  </div>
-                )}
-
-                {mode === 'lines' && (
-                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-3.5 dark:bg-[#111111]">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <label
-                        htmlFor="lines-per-chunk-input"
-                        className="text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
-                      >
-                        Lines per part
-                      </label>
-                      <input
-                        id="lines-per-chunk-input"
-                        type="number"
-                        min={1}
-                        max={100000}
-                        step={10}
-                        value={linesInput}
-                        onChange={(e) => handleLinesChange(e.target.value)}
-                        onBlur={handleLinesBlur}
-                        className="h-10 lg:h-9 w-28 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 text-[16px] lg:text-sm font-semibold tabular-nums text-neutral-900 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
-                      {[10, 25, 50, 100, 250, 500].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => {
-                            setLinesPerChunk(n);
-                            setLinesInput(String(n));
-                          }}
-                          aria-pressed={linesPerChunk === n}
-                          className={`h-10 min-w-[48px] lg:h-8 lg:min-w-[44px] rounded-md border px-2.5 text-[13px] lg:text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                            linesPerChunk === n
-                              ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
-                              : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#333333] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {mode === 'paragraph' && (
-                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 dark:bg-[#111111]">
-                    <label className="flex min-h-[44px] lg:min-h-0 items-center justify-between gap-4 cursor-pointer">
-                      <div className="space-y-0.5">
-                        <span className="block text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200">
-                          Group up to limit
-                        </span>
-                        <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-                          Pack consecutive paragraphs cleanly.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={packToLimit}
-                        onClick={() => setPackToLimit((prev) => !prev)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                          packToLimit ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
-                            packToLimit ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
-                          }`}
-                        />
-                      </button>
-                    </label>
-                  </div>
-                )}
-
-                {mode === 'delimiter' && (
-                  <div className="rounded-lg bg-[#EAEAEA]/70 p-4 space-y-4 dark:bg-[#111111]">
-                    <div className="space-y-2.5">
-                      <label
-                        htmlFor="custom-delimiter-input"
-                        className="block text-[13.5px] lg:text-[13px] font-medium text-neutral-800 dark:text-neutral-200"
-                      >
-                        Marker (plain text)
-                      </label>
-                      <input
-                        id="custom-delimiter-input"
-                        type="text"
-                        value={customDelimiter}
-                        onChange={(e) => setCustomDelimiter(e.target.value)}
-                        placeholder="e.g. --- or ### Chapter"
-                        className="h-11 lg:h-10 w-full rounded-lg border border-[#CFCFCF] bg-[#FBFBFB] px-3.5 font-mono text-[16px] lg:text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 dark:focus:border-neutral-200 focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:focus:ring-white/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF]"
-                      />
-                      <div className="flex flex-wrap items-center gap-2 lg:gap-1.5">
-                        {DELIMITER_QUICK_PICKS.map((pick) => (
-                          <button
-                            key={pick.label}
-                            type="button"
-                            onClick={() => setCustomDelimiter(pick.value)}
-                            className={`min-h-[36px] lg:min-h-0 rounded-md border px-3 lg:px-2.5 py-1.5 lg:py-1 font-mono text-[12.5px] lg:text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                              customDelimiter === pick.value
-                                ? 'border-[#2B2B2B] bg-[#2B2B2B] text-[#F2F2F2] dark:border-[#D4D4D4] dark:bg-[#D4D4D4] dark:text-[#141414]'
-                                : 'border-[#D4D4D4] bg-[#F7F7F7] text-[#3A3A3A] hover:bg-[#EAEAEA] dark:border-[#2E2E2E] dark:bg-[#1E1E1E] dark:text-[#C8C8C8] dark:hover:bg-[#272727]'
-                            }`}
-                          >
-                            {pick.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <span className="text-[13.5px] lg:text-[13px] text-neutral-700 dark:text-neutral-300">
-                        Position
-                      </span>
-                      <div
-                        role="group"
-                        aria-label="Marker placement"
-                        className="inline-flex rounded-lg bg-[#DEDEDE] p-0.5 dark:bg-[#1B1B1B]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setDelimiterPlacement('end')}
-                          aria-pressed={delimiterPlacement === 'end'}
-                          className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                            delimiterPlacement === 'end'
-                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2E2E2E] dark:text-[#E5E5E5]'
-                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                          }`}
-                        >
-                          End
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDelimiterPlacement('start')}
-                          aria-pressed={delimiterPlacement === 'start'}
-                          className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                            delimiterPlacement === 'start'
-                              ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2E2E2E] dark:text-[#E5E5E5]'
-                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                          }`}
-                        >
-                          Start
-                        </button>
-                      </div>
-                    </div>
-
-                    <label className="flex min-h-[44px] lg:min-h-0 items-center justify-between gap-4 cursor-pointer">
-                      <span className="text-[13.5px] lg:text-[13px] text-neutral-700 dark:text-neutral-300">
-                        Group up to limit
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={packToLimit}
-                        onClick={() => setPackToLimit((prev) => !prev)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                          packToLimit ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
-                            packToLimit ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
-                          }`}
-                        />
-                      </button>
-                    </label>
-                  </div>
-                )}
-              </div>
-            </section>
-  );
-
-  const aiLimitsSection = (
-            <section
-              aria-labelledby="step-ai-heading"
-              className="overflow-hidden rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] shadow-none lg:shadow-[0_1px_3px_rgba(0,0,0,0.04)] divide-y divide-[#E4E4E4] dark:border-[#262626] dark:bg-[#161616] dark:shadow-none lg:dark:shadow-[0_6px_18px_rgba(0,0,0,0.35)] dark:divide-[#242424]"
-            >
-              {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 lg:py-3.5">
-                <h2
-                  id="step-ai-heading"
-                  className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
-                >
-                  {viewport === 'desktop' && (
-                    <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                      03.
-                    </span>
-                  )}
-                  AI limits
-                </h2>
-
-                {/* Measurement Unit Switch */}
                 <div
                   role="group"
-                  aria-label="Size limit unit"
-                  className="inline-flex rounded-lg bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
+                  aria-label="Text reading font"
+                  className="inline-flex shrink-0 rounded-[10px] bg-[#ECEEF0] p-[3px] dark:bg-[#22252A]"
                 >
-                  <button
-                    type="button"
-                    onClick={() => setUnit('chars')}
-                    aria-pressed={unit === 'chars'}
-                    className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                      unit === 'chars'
-                        ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                        : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                    }`}
-                  >
-                    Chars
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUnit('bytes')}
-                    aria-pressed={unit === 'bytes'}
-                    aria-label="UTF-8 bytes"
-                    className={`min-h-[36px] lg:min-h-0 rounded-md px-3.5 lg:px-3 py-1.5 text-[12.5px] lg:text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                      unit === 'bytes'
-                        ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                        : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                    }`}
-                  >
-                    Bytes
-                  </button>
+                  {(['mono', 'sans'] as const).map((fontOpt) => (
+                    <button
+                      key={fontOpt}
+                      type="button"
+                      onClick={() => setReadingFont(fontOpt)}
+                      aria-pressed={readingFont === fontOpt}
+                      className={`min-h-[28px] shrink-0 whitespace-nowrap rounded-[8px] px-2.5 text-[12px] font-medium capitalize transition-all duration-150 ${
+                        readingFont === fontOpt
+                          ? 'bg-[#FFFFFF] text-[#141619] shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:bg-[#353A42] dark:text-[#F3F5F7] dark:shadow-none'
+                          : 'text-[#626870] hover:text-[#181A1D] dark:text-[#8E95A0] dark:hover:text-[#E5E8EC]'
+                      }`}
+                    >
+                      {fontOpt}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Platform Presets + Custom Limit */}
-              <div className="p-4 sm:p-5 space-y-4">
-                <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                  Limit per part
-                </p>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {LIMIT_PRESETS.map((preset) => {
-                    const isActive = activePresetId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => handleSelectPreset(preset.limit, preset.unit)}
-                        aria-pressed={isActive}
-                        className={`flex min-h-[58px] lg:min-h-[54px] flex-col items-start justify-center rounded-lg border px-3.5 py-2.5 lg:py-2 text-left transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                          isActive
-                            ? 'border-[#3A3A3A] bg-[#E8E8E8] text-[#1A1A1A] dark:border-[#B8B8B8] dark:bg-[#242424] dark:text-[#EDEDED]'
-                            : 'border-[#D6D6D6] bg-transparent text-[#383838] hover:bg-[#EAEAEA] dark:border-[#2D2D2D] dark:text-[#C2C2C2] dark:hover:bg-[#222222]'
-                        }`}
-                      >
-                        <span className="text-[13.5px] lg:text-[13px] font-medium leading-tight whitespace-nowrap truncate w-full">
-                          {preset.shortLabel}
-                        </span>
-                        <span
-                          className={`mt-1 text-xs tabular-nums leading-tight ${
-                            isActive
-                              ? 'text-neutral-700 dark:text-neutral-300'
-                              : 'text-neutral-500 dark:text-neutral-400'
-                          }`}
-                        >
-                          {preset.limit.toLocaleString()} {preset.unit === 'bytes' ? 'bytes' : 'chars'}
-                        </span>
-                      </button>
-                    );
-                  })}
-
-                  {/* Custom Numeric Limit */}
-                  <div className="flex min-h-[58px] lg:min-h-[54px] flex-col justify-center rounded-lg border border-[#D4D4D4] bg-[#FBFBFB] px-3.5 py-2 lg:py-1.5 focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:ring-2 focus-within:ring-neutral-900/10 dark:focus-within:ring-white/15 dark:border-neutral-700/80 dark:bg-[#0F0F0F]">
-                    <label
-                      htmlFor="custom-limit-input"
-                      className="text-xs text-neutral-500 dark:text-neutral-400 leading-tight"
-                    >
-                      Custom ({unit === 'bytes' ? 'bytes' : 'chars'})
-                    </label>
-                    <input
-                      id="custom-limit-input"
-                      type="number"
-                      min={100}
-                      max={500000}
-                      step={100}
-                      value={limitInput}
-                      onChange={handleLimitInputChange}
-                      onBlur={handleLimitInputBlur}
-                      className="mt-0.5 w-full bg-transparent text-[16px] lg:text-sm font-semibold tabular-nums text-neutral-900 focus:outline-none dark:text-neutral-100"
-                    />
-                  </div>
-                </div>
-
-                {limitControlsNote && (
-                  <p className="text-[12.5px] lg:text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                    Follows your rule first; flags parts over limit.
-                  </p>
+              {/* Quiet Unboxed Stats Line */}
+              <div className="flex items-center justify-between gap-3 border-t border-black/[0.045] px-4 py-2 text-[12px] text-[#6B717A] tabular-nums sm:px-5 dark:border-white/[0.05] dark:text-[#868D97]">
+                <span>
+                  {liveInputStats.chars.toLocaleString()} chars ·{' '}
+                  {liveInputStats.bytes.toLocaleString()} bytes ·{' '}
+                  {liveInputStats.words.toLocaleString()} words
+                  <span className="hidden sm:inline">
+                    {' '}
+                    · {liveInputStats.lines.toLocaleString()} lines
+                  </span>
+                </span>
+                {isCalculating && (
+                  <span className="font-medium text-[#181A1D] dark:text-[#EAECEF]">Updating…</span>
                 )}
               </div>
-
-              {/* Formatting Helpers */}
-              <div className="p-4 sm:p-5 space-y-5">
-                <p className="text-[12.5px] lg:text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                  Formatting
-                </p>
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <span className="block text-[14px] lg:text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
-                      Overlap
-                    </span>
-                    <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-                      Repeat trailing chars in next part.
-                    </span>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label="Context overlap characters"
-                    className="inline-flex rounded-lg bg-[#E4E4E4] p-0.5 dark:bg-[#111111]"
-                  >
-                    {OVERLAP_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setOverlapChars(opt.value)}
-                        aria-pressed={overlapChars === opt.value}
-                        className={`min-h-[36px] lg:min-h-0 rounded-md px-3 lg:px-2.5 py-1.5 lg:py-1 text-[12.5px] lg:text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
-                          overlapChars === opt.value
-                            ? 'bg-[#FAFAFA] text-[#1F1F1F] shadow-xs dark:bg-[#2C2C2C] dark:text-[#E5E5E5]'
-                            : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Split Top-Line Header — quiet borderless tonal well */}
-                <div className="space-y-3 rounded-lg bg-[#EAEAEA]/70 p-4 dark:bg-[#111111]">
-                  <label className="flex min-h-[44px] lg:min-h-0 items-start gap-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeFileHeader}
-                      onChange={(e) => setIncludeFileHeader(e.target.checked)}
-                      className="mt-1 h-[18px] w-[18px] lg:h-4 lg:w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
-                    />
-                    <span className="space-y-0.5">
-                      <span className="block text-[14px] lg:text-[13.5px] font-medium leading-tight text-[#1F1F1F] dark:text-[#DFDFDF]">
-                        Wait-for-next header
-                      </span>
-                      <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                        Adds total parts and wait note on the first line of each split.
-                      </span>
-                    </span>
-                  </label>
-
-                  <label className="flex min-h-[40px] lg:min-h-0 items-center gap-3 pl-7 lg:pl-6 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeFileNameInHeader}
-                      onChange={(e) => setIncludeFileNameInHeader(e.target.checked)}
-                      className="h-[18px] w-[18px] lg:h-4 lg:w-4 shrink-0 rounded border-[#B8B8B8] accent-[#262626] dark:border-[#404040] dark:accent-[#D4D4D4]"
-                    />
-                    <span className="text-[13.5px] lg:text-[13px] text-[#333333] dark:text-[#C8C8C8]">
-                      Include file name
-                    </span>
-                    {includeFileNameInHeader && !sourceFileName.trim() && (
-                      <span className="text-xs text-[#7A592A] dark:text-[#CFA974]">
-                        (enter in Source)
-                      </span>
-                    )}
-                  </label>
-
-                  <div className="flex flex-col gap-2 pl-7 lg:pl-6 sm:flex-row sm:items-center sm:justify-between">
-                    <label
-                      htmlFor="split-name-input"
-                      className="shrink-0 text-[13.5px] lg:text-[13px] text-[#333333] dark:text-[#C8C8C8] whitespace-nowrap"
-                    >
-                      Split name
-                    </label>
-                    <input
-                      id="split-name-input"
-                      type="text"
-                      value={splitNamePattern}
-                      onChange={(e) => setSplitNamePattern(e.target.value)}
-                      placeholder="Part"
-                      spellCheck={false}
-                      className="h-10 lg:h-8 w-full sm:w-52 rounded-md border border-[#CFCFCF] bg-[#FBFBFB] px-3 lg:px-2.5 font-mono text-[16px] lg:text-xs text-[#1F1F1F] placeholder:text-[#8A8A8A] focus:border-[#4A4A4A] focus:outline-none focus:ring-2 focus:ring-neutral-500/15 dark:border-[#303030] dark:bg-[#1F1F1F] dark:text-[#DFDFDF] dark:placeholder:text-[#666666] dark:focus:border-[#9A9A9A]"
-                    />
-                  </div>
-                  <p className="pl-7 lg:pl-6 text-[11.5px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                    Label like <code className="font-mono">Section</code> or pattern using{' '}
-                    <code className="font-mono">{'{base}'}</code>,{' '}
-                    <code className="font-mono">{'{name}'}</code>,{' '}
-                    <code className="font-mono">{'{n}'}</code>,{' '}
-                    <code className="font-mono">{'{total}'}</code>.
-                  </p>
-                </div>
-
-                <label className="flex min-h-[44px] lg:min-h-0 items-start justify-between gap-5 cursor-pointer">
-                  <div className="space-y-0.5">
-                    <span className="block text-[14px] lg:text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
-                      Part headers
-                    </span>
-                    <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                      Wrap with <code className="font-mono">[START PART X/Y]</code> inside limit.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={addChatWrapper}
-                    onClick={() => setAddChatWrapper((prev) => !prev)}
-                    className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
-                      addChatWrapper ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]' : 'bg-neutral-300 dark:bg-neutral-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
-                        addChatWrapper ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
-                      }`}
-                    />
-                  </button>
-                </label>
-
-                <label
-                  className={`flex min-h-[44px] lg:min-h-0 items-start justify-between gap-5 ${
-                    fenceModeAvailable ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
-                  }`}
-                >
-                  <div className="space-y-0.5">
-                    <span className="block text-[14px] lg:text-[13.5px] font-medium text-[#1F1F1F] dark:text-[#DFDFDF]">
-                      Repair code fences
-                    </span>
-                    <span className="block text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                      Reopen split <code className="font-mono">```</code> blocks in copied output.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    disabled={!fenceModeAvailable}
-                    aria-checked={fenceModeAvailable && autoRepairFences}
-                    onClick={() => setAutoRepairFences((prev) => !prev)}
-                    className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#141414] ${
-                      fenceModeAvailable && autoRepairFences
-                        ? 'bg-[#2B2B2B] dark:bg-[#CFCFCF]'
-                        : 'bg-neutral-300 dark:bg-neutral-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ${
-                        fenceModeAvailable && autoRepairFences ? 'translate-x-6 bg-[#F2F2F2] dark:bg-[#161616]' : 'translate-x-1 bg-[#F5F5F5] dark:bg-[#C2C2C2]'
-                      }`}
-                    />
-                  </button>
-                </label>
-              </div>
             </section>
+  );
+
+  const rulesSection = (
+    <RulesPanel
+      mode={mode}
+      activeModeMeta={activeModeMeta}
+      isSmartLimitMode={isSmartLimitMode}
+      breakStrictness={breakStrictness}
+      equalParts={equalParts}
+      equalPartsInput={equalPartsInput}
+      headingMaxLevel={headingMaxLevel}
+      linesPerChunk={linesPerChunk}
+      linesInput={linesInput}
+      customDelimiter={customDelimiter}
+      delimiterPlacement={delimiterPlacement}
+      packToLimit={packToLimit}
+      unit={unit}
+      maxLimit={maxLimit}
+      limitInput={limitInput}
+      activePresetId={activePresetId}
+      limitControlsNote={limitControlsNote}
+      overlapChars={overlapChars}
+      includeFileHeader={includeFileHeader}
+      includeFileNameInHeader={includeFileNameInHeader}
+      sourceFileName={sourceFileName}
+      splitNamePattern={splitNamePattern}
+      addChatWrapper={addChatWrapper}
+      autoRepairFences={autoRepairFences}
+      fenceModeAvailable={fenceModeAvailable}
+      totalChunks={totalChunks}
+      isLossless={splitResult.isLossless}
+      showStepNumber={viewport === 'desktop'}
+      onSetMode={setMode}
+      onSetBreakStrictness={setBreakStrictness}
+      onEqualPartsChange={handleEqualPartsChange}
+      onEqualPartsBlur={handleEqualPartsBlur}
+      onSelectEqualPartsPreset={(n) => {
+        setEqualParts(n);
+        setEqualPartsInput(String(n));
+      }}
+      onSetHeadingMaxLevel={setHeadingMaxLevel}
+      onLinesChange={handleLinesChange}
+      onLinesBlur={handleLinesBlur}
+      onSelectLinesPreset={(n) => {
+        setLinesPerChunk(n);
+        setLinesInput(String(n));
+      }}
+      onSetCustomDelimiter={setCustomDelimiter}
+      onSetDelimiterPlacement={setDelimiterPlacement}
+      onTogglePackToLimit={() => setPackToLimit((prev) => !prev)}
+      onSetUnit={setUnit}
+      onSelectPreset={handleSelectPreset}
+      onLimitInputChange={handleLimitInputChange}
+      onLimitInputBlur={handleLimitInputBlur}
+      onSetOverlapChars={setOverlapChars}
+      onToggleFileHeader={() => setIncludeFileHeader((prev) => !prev)}
+      onToggleFileNameInHeader={() => setIncludeFileNameInHeader((prev) => !prev)}
+      onChangeSplitNamePattern={setSplitNamePattern}
+      onToggleChatWrapper={() => setAddChatWrapper((prev) => !prev)}
+      onToggleRepairFences={() => setAutoRepairFences((prev) => !prev)}
+      onResetDefaults={handleResetRulesDefaults}
+    />
   );
 
   const segmentsSection = (
           <section aria-labelledby="step-output-heading" className="space-y-4">
             {/* Stable Output Header */}
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between min-h-[48px]">
+            <div className="flex min-h-[44px] flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <h2
                   id="step-output-heading"
-                  className="text-[15.5px] lg:text-[15px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap"
+                  className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.012em] text-[#141619] dark:text-[#F2F4F6]"
                 >
                   {viewport === 'desktop' && (
-                    <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 mr-2 tabular-nums">
-                      04.
+                    <span className="mr-2 font-mono text-[12px] text-[#858C96] tabular-nums dark:text-[#6B727C]">
+                      03.
                     </span>
                   )}
                   Segments
                 </h2>
-                <p className="mt-0.5 text-[12.5px] lg:text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
+                <p className="mt-0.5 text-[12px] text-[#6B717A] tabular-nums dark:text-[#868D97]">
                   {totalChunks === 0
                     ? 'Empty'
                     : `${totalChunks} ${totalChunks === 1 ? 'part' : 'parts'} · ${copiedCount} copied`}
@@ -2036,20 +1571,20 @@ export default function App() {
               </div>
 
               {totalChunks > 0 && (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleToggleCollapseAll}
-                    className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 lg:px-3 text-[13px] lg:text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#ECEEF0] px-3 text-[12.5px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36]"
                   >
                     {allCollapsed ? (
                       <>
-                        <ChevronsUpDown className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                        <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                         <span>Expand</span>
                       </>
                     ) : (
                       <>
-                        <ChevronsDownUp className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                        <ChevronsDownUp className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                         <span>Collapse</span>
                       </>
                     )}
@@ -2060,9 +1595,9 @@ export default function App() {
                     onClick={handleDownloadAll}
                     title="Download all parts"
                     aria-label="Download all parts as text file"
-                    className="inline-flex h-10 w-10 lg:h-9 lg:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#ECEEF0] text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36]"
                   >
-                    <Download className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                    <Download className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
                   </button>
 
                   {copiedCount > 0 && !allCopied && (
@@ -2073,9 +1608,9 @@ export default function App() {
                         setRecentlyCopiedIndex(null);
                         setLiveAnnouncement('Reset copied progress.');
                       }}
-                      className="inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 lg:px-3 text-[13px] lg:text-xs font-medium text-[#3A3A3A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#ECEEF0] px-3 text-[12.5px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36]"
                     >
-                      <RotateCcw className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
                       <span>Reset</span>
                     </button>
                   )}
@@ -2083,20 +1618,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCopyNextUncopied}
-                    className={`inline-flex h-10 lg:h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] lg:text-xs font-semibold transition-colors duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 ${
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[11px] px-3.5 text-[12.5px] font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 ${
                       allCopied
-                        ? 'bg-[#2F5243] text-[#F4F7F5] hover:bg-[#264336] dark:bg-[#2E4F40] dark:text-[#EEF4F1] dark:hover:bg-[#38604E]'
-                        : 'bg-[#262626] text-[#F5F5F5] hover:bg-[#383838] dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E3E3E3]'
+                        ? 'bg-[#1F6B50] text-[#F4FAF7] hover:bg-[#195741] dark:bg-[#285E48] dark:text-[#EEF7F3] dark:hover:bg-[#317056]'
+                        : 'bg-[#181A1D] text-[#F8F9FA] hover:bg-[#272A30] dark:bg-[#EAECEF] dark:text-[#121417] dark:hover:bg-[#DADEE3]'
                     }`}
                   >
                     {allCopied ? (
                       <>
-                        <Check className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>Reset</span>
                       </>
                     ) : (
                       <>
-                        <CopyCheck className="h-4 w-4 lg:h-3.5 lg:w-3.5 shrink-0" aria-hidden="true" />
+                        <CopyCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>Copy next ({nextUncopiedPart})</span>
                       </>
                     )}
@@ -2105,53 +1640,53 @@ export default function App() {
               )}
             </div>
 
-            {/* Calm Zero-Data-Loss Verification Line */}
+            {/* Calm Zero-Data-Loss Verification Strip */}
             {totalChunks > 0 && (
               <div
-                className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border px-4 sm:px-5 py-3 text-[13px] ${
+                className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-[14px] px-4 py-2.5 text-[12.5px] ${
                   splitResult.isLossless
-                    ? 'border-[#C2D0C8] bg-[#EDF2EF] text-[#223B30] dark:border-[#2A3B33] dark:bg-[#141C18] dark:text-[#BBD3C7]'
-                    : 'border-[#DEC4C4] bg-[#FAF2F2] text-[#5C2424] dark:border-[#4A2B2B] dark:bg-[#1F1313] dark:text-[#E6B2B2]'
+                    ? 'bg-[#EAF2EE] text-[#1D4B3A] dark:bg-[#15241E] dark:text-[#98D2BA]'
+                    : 'bg-[#F5EBEB] text-[#7D2929] dark:bg-[#281818] dark:text-[#E8A5A5]'
                 }`}
               >
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   {splitResult.isLossless ? (
                     <CheckCircle2
-                      className="h-4 w-4 text-[#37614E] dark:text-[#78B097] shrink-0"
+                      className="h-4 w-4 shrink-0 text-[#1F6B50] dark:text-[#6FC4A4]"
                       aria-hidden="true"
                     />
                   ) : (
                     <AlertTriangle
-                      className="h-4 w-4 text-[#8C3B3B] dark:text-[#DC9494] shrink-0"
+                      className="h-4 w-4 shrink-0 text-[#943131] dark:text-[#E59595]"
                       aria-hidden="true"
                     />
                   )}
                   <span className="font-semibold">
                     {splitResult.isLossless ? 'Lossless verified' : 'Check failed'}
                   </span>
-                  <span className="opacity-35" aria-hidden="true">
+                  <span className="opacity-40" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-xs font-mono tabular-nums">
+                  <span className="font-mono text-[12px] tabular-nums">
                     {splitResult.reconstructedCharCount.toLocaleString()} /{' '}
                     {splitResult.originalCharCount.toLocaleString()} chars
                   </span>
                 </div>
 
-                <div className="text-xs">
+                <div className="text-[12px]">
                   {splitResult.overLimitCount > 0 ? (
-                    <span className="inline-flex items-center gap-1 font-medium text-[#6E4D1F] dark:text-[#D8B480] whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[#8E5B17] dark:text-[#E4B675]">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       {splitResult.overLimitCount} over limit
                     </span>
                   ) : splitResult.hardSplitCount > 0 ? (
-                    <span className="inline-flex items-center gap-1 font-medium text-[#6E4D1F] dark:text-[#D8B480] whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[#8E5B17] dark:text-[#E4B675]">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       {splitResult.hardSplitCount} hard{' '}
                       {splitResult.hardSplitCount === 1 ? 'cut' : 'cuts'}
                     </span>
                   ) : (
-                    <span className="font-medium text-[#2D5040] dark:text-[#98C4B0] whitespace-nowrap tabular-nums">
+                    <span className="whitespace-nowrap font-medium text-[#1F6B50] tabular-nums dark:text-[#6FC4A4]">
                       Max {maxLimit.toLocaleString()} {unit === 'bytes' ? 'bytes' : 'chars'}
                     </span>
                   )}
@@ -2161,22 +1696,22 @@ export default function App() {
 
             {/* Empty State or Spacious Segment List */}
             {totalChunks === 0 ? (
-              <div className="flex min-h-[280px] lg:min-h-[380px] flex-col items-center justify-center rounded-xl border border-dashed border-[#C9C9C9] bg-[#F5F5F5] px-6 py-12 lg:py-14 text-center dark:border-[#2E2E2E] dark:bg-[#161616]">
+              <div className="flex min-h-[280px] flex-col items-center justify-center rounded-[20px] bg-[#FAFAFA] px-6 py-12 text-center ring-1 ring-black/[0.055] lg:min-h-[360px] lg:py-14 dark:bg-[#17191C] dark:ring-white/[0.07]">
                 <FileText
-                  className="h-9 w-9 text-neutral-300 dark:text-neutral-600 mb-3.5"
+                  className="mb-3.5 h-9 w-9 text-[#BFC5CC] dark:text-[#40464F]"
                   aria-hidden="true"
                 />
-                <h3 className="text-[16px] font-semibold text-[#1F1F1F] dark:text-[#DFDFDF]">
+                <h3 className="text-[16px] font-semibold tracking-[-0.015em] text-[#141619] dark:text-[#F2F4F6]">
                   No segments yet
                 </h3>
-                <p className="mt-1.5 max-w-sm text-[14px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                  Paste text, upload a file, or load the sample.
+                <p className="mt-1.5 max-w-sm text-[13.5px] leading-relaxed text-[#666C75] dark:text-[#8E95A0]">
+                  Paste text, upload a file, or load the sample to generate ready-to-copy parts.
                 </p>
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={handleLoadSample}
-                    className="inline-flex h-11 lg:h-10 items-center gap-2 rounded-lg bg-[#262626] px-4.5 lg:px-4 text-[13.5px] lg:text-xs font-semibold text-[#F4F4F4] transition-colors hover:bg-[#383838] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:bg-[#D4D4D4] dark:text-[#141414] dark:hover:bg-[#E2E2E2]"
+                    className="inline-flex h-10 items-center gap-2 rounded-[11px] bg-[#181A1D] px-4 text-[13px] font-semibold text-[#F8F9FA] transition-all hover:bg-[#272A30] active:scale-[0.98] dark:bg-[#EAECEF] dark:text-[#121417] dark:hover:bg-[#DADEE3]"
                   >
                     <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Load sample</span>
@@ -2184,15 +1719,15 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-11 lg:h-10 items-center gap-2 rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-4.5 lg:px-4 text-[13.5px] lg:text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1D1D1D] dark:text-[#D0D0D0] dark:hover:bg-[#262626]"
+                    className="inline-flex h-10 items-center gap-2 rounded-[11px] bg-[#ECEEF0] px-4 text-[13px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36]"
                   >
-                    <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <Upload className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
                     <span>Upload file</span>
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-3.5">
                 {visibleChunks.map((chunk) => (
                   <SegmentCard
                     key={chunk.index}
@@ -2211,13 +1746,13 @@ export default function App() {
                 ))}
 
                 {visibleCount < totalChunks && (
-                  <div className="flex items-center justify-center pt-2">
+                  <div className="flex items-center justify-center pt-1">
                     <button
                       type="button"
                       onClick={() =>
                         setVisibleCount((prev) => Math.min(totalChunks, prev + VISIBLE_INCREMENT))
                       }
-                      className="inline-flex h-11 lg:h-10 items-center rounded-lg border border-[#CFCFCF] bg-[#F4F4F4] px-5 text-[13.5px] lg:text-xs font-semibold text-[#333333] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:border-[#2E2E2E] dark:bg-[#1A1A1A] dark:text-[#D0D0D0] dark:hover:bg-[#242424]"
+                      className="inline-flex h-10 items-center rounded-[11px] bg-[#ECEEF0] px-5 text-[13px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36]"
                     >
                       Show more ({totalChunks - visibleCount} left)
                     </button>
@@ -2229,22 +1764,23 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[#ECECEC] text-[#1F1F1F] transition-colors duration-150 dark:bg-[#101010] dark:text-[#E0E0E0]">
+    <div className="min-h-screen bg-[#F0F1F2] text-[#141619] transition-colors duration-150 dark:bg-[#0E0F11] dark:text-[#F0F2F5]">
       {/* Screen-reader status announcer */}
       <div aria-live="polite" className="sr-only">
         {liveAnnouncement}
       </div>
 
+      {/* Single shared file input for Upload across Mobile, Tablet, and Desktop (Text & Sheet) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={SUPPORTED_EXTENSIONS}
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
       {viewport === 'mobile' && (
         <div className="flex min-h-[100svh] flex-col bg-[#F0F1F2] dark:bg-[#0E0F11]">
-          {/* Hidden shared file input so Upload works from both Split and Parts tabs */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={SUPPORTED_EXTENSIONS}
-            onChange={handleFileChange}
-            className="hidden"
-          />
 
           {/* Compact 52px Mobile App Bar (52 + 60 bottom bar = 112px = 13.8% on 812px phone, <= 15% cap) */}
           <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-[#F0F1F2]/88 backdrop-blur-xl pt-[env(safe-area-inset-top)] dark:border-white/[0.065] dark:bg-[#0E0F11]/88">
@@ -2265,30 +1801,30 @@ export default function App() {
                   className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl text-[17px] font-bold tracking-[-0.022em] text-[#141619] dark:text-[#F2F4F6] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1C1E21]/25 dark:focus-visible:ring-white/25"
                 >
                   <BrandIcon className="h-[26px] w-[26px]" />
-                  <span>ChunkStudio</span>
+                  <span>ChunkMe</span>
                 </button>
               )}
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleToggleTheme}
                   aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/[0.045] text-[#2C3035] transition-colors active:bg-black/[0.09] dark:bg-white/[0.06] dark:text-[#D5D9DF] dark:active:bg-white/[0.11]"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-[11px] bg-[#ECEEF0]/90 text-[#2C3035] transition-colors active:bg-[#DFE2E7] dark:bg-[#22252A]/85 dark:text-[#D5D9DF] dark:active:bg-[#2B2F36]"
                 >
                   {theme === 'dark' ? (
-                    <Sun className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                    <Sun className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
                   ) : (
-                    <Moon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                    <Moon className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
                   )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
                   aria-label="Open options menu"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/[0.045] text-[#2C3035] transition-colors active:bg-black/[0.09] dark:bg-white/[0.06] dark:text-[#D5D9DF] dark:active:bg-white/[0.11]"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-[11px] bg-[#ECEEF0]/90 text-[#2C3035] transition-colors active:bg-[#DFE2E7] dark:bg-[#22252A]/85 dark:text-[#D5D9DF] dark:active:bg-[#2B2F36]"
                 >
-                  <MoreHorizontal className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+                  <MoreHorizontal className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -2299,141 +1835,176 @@ export default function App() {
             id="workspace"
             className="mx-auto w-full max-w-lg flex-1 px-4 pt-4 pb-[calc(5.75rem+env(safe-area-inset-bottom))]"
           >
-            {activeTab === 'source' && (
-              <MobileSourceView
-                sourceText={sourceText}
-                sourceFileName={sourceFileName}
-                readingFont={readingFont}
-                uploadError={uploadError}
-                isCalculating={isCalculating}
-                liveInputStats={liveInputStats}
-                activeModeMeta={activeModeMeta}
-                maxLimit={maxLimit}
-                unit={unit}
-                totalChunks={totalChunks}
-                isLossless={splitResult.isLossless}
-                overLimitCount={splitResult.overLimitCount}
-                onChangeText={(val) => {
-                  setSourceText(val);
-                  if (uploadError) setUploadError(null);
-                }}
-                onChangeFileName={setSourceFileName}
-                onChangeFont={setReadingFont}
-                onUploadClick={() => fileInputRef.current?.click()}
-                onLoadSample={handleLoadSample}
-                onNewBlank={handleNewBlank}
-                onClear={handleClear}
-                onGoToRules={() => handleSelectTab('rules')}
-                onGoToParts={() => handleSelectTab('parts')}
-              />
-            )}
+            {activeTab === 'source' &&
+              (activeWorkspaceKind === 'sheet' ? (
+                <SheetSourcePanel
+                  sheet={sheet}
+                  readingFont={readingFont}
+                  compact
+                  toolbarSlot={workspaceModeToolbar}
+                  onPasteTextChange={handleSheetPasteTextChange}
+                  onUploadClick={() => fileInputRef.current?.click()}
+                  onNewBlank={handleNewBlank}
+                  onClearAll={handleClear}
+                  onDropFile={readFileIntoEditor}
+                  onGoToRules={() => handleSelectTab('rules')}
+                  onGoToParts={() => handleSelectTab('parts')}
+                  canSaveToHistory
+                />
+              ) : (
+                <MobileSourceView
+                  sourceText={sourceText}
+                  sourceFileName={sourceFileName}
+                  readingFont={readingFont}
+                  uploadError={uploadError}
+                  isCalculating={isCalculating}
+                  liveInputStats={liveInputStats}
+                  activeModeMeta={activeModeMeta}
+                  maxLimit={maxLimit}
+                  unit={unit}
+                  totalChunks={totalChunks}
+                  isLossless={splitResult.isLossless}
+                  overLimitCount={splitResult.overLimitCount}
+                  toolbarSlot={workspaceModeToolbar}
+                  onChangeText={(val) => {
+                    setSourceText(val);
+                    if (uploadError) setUploadError(null);
+                  }}
+                  onChangeFileName={setSourceFileName}
+                  onChangeFont={setReadingFont}
+                  onUploadClick={() => fileInputRef.current?.click()}
+                  onLoadSample={handleLoadSample}
+                  onNewBlank={handleNewBlank}
+                  onClear={handleClear}
+                  onGoToRules={() => handleSelectTab('rules')}
+                  onGoToParts={() => handleSelectTab('parts')}
+                />
+              ))}
 
-            {activeTab === 'rules' && (
-              <MobileRulesView
-                mode={mode}
-                activeModeMeta={activeModeMeta}
-                isSmartLimitMode={isSmartLimitMode}
-                breakStrictness={breakStrictness}
-                equalParts={equalParts}
-                equalPartsInput={equalPartsInput}
-                headingMaxLevel={headingMaxLevel}
-                linesPerChunk={linesPerChunk}
-                linesInput={linesInput}
-                customDelimiter={customDelimiter}
-                delimiterPlacement={delimiterPlacement}
-                packToLimit={packToLimit}
-                unit={unit}
-                maxLimit={maxLimit}
-                limitInput={limitInput}
-                activePresetId={activePresetId}
-                limitControlsNote={limitControlsNote}
-                overlapChars={overlapChars}
-                includeFileHeader={includeFileHeader}
-                includeFileNameInHeader={includeFileNameInHeader}
-                sourceFileName={sourceFileName}
-                splitNamePattern={splitNamePattern}
-                addChatWrapper={addChatWrapper}
-                autoRepairFences={autoRepairFences}
-                fenceModeAvailable={fenceModeAvailable}
-                totalChunks={totalChunks}
-                isLossless={splitResult.isLossless}
-                onSetMode={setMode}
-                onSetBreakStrictness={setBreakStrictness}
-                onEqualPartsChange={handleEqualPartsChange}
-                onEqualPartsBlur={handleEqualPartsBlur}
-                onSelectEqualPartsPreset={(n) => {
-                  setEqualParts(n);
-                  setEqualPartsInput(String(n));
-                }}
-                onSetHeadingMaxLevel={setHeadingMaxLevel}
-                onLinesChange={handleLinesChange}
-                onLinesBlur={handleLinesBlur}
-                onSelectLinesPreset={(n) => {
-                  setLinesPerChunk(n);
-                  setLinesInput(String(n));
-                }}
-                onSetCustomDelimiter={setCustomDelimiter}
-                onSetDelimiterPlacement={setDelimiterPlacement}
-                onTogglePackToLimit={() => setPackToLimit((prev) => !prev)}
-                onSetUnit={setUnit}
-                onSelectPreset={handleSelectPreset}
-                onLimitInputChange={handleLimitInputChange}
-                onLimitInputBlur={handleLimitInputBlur}
-                onSetOverlapChars={setOverlapChars}
-                onToggleFileHeader={() => setIncludeFileHeader((prev) => !prev)}
-                onToggleFileNameInHeader={() => setIncludeFileNameInHeader((prev) => !prev)}
-                onChangeSplitNamePattern={setSplitNamePattern}
-                onToggleChatWrapper={() => setAddChatWrapper((prev) => !prev)}
-                onToggleRepairFences={() => setAutoRepairFences((prev) => !prev)}
-                onGoToParts={() => handleSelectTab('parts')}
-              />
-            )}
+            {activeTab === 'rules' &&
+              (activeWorkspaceKind === 'sheet' ? (
+                <SheetRulesPanel
+                  sheet={sheet}
+                  compact
+                  onGoToParts={() => handleSelectTab('parts')}
+                />
+              ) : (
+                <RulesPanel
+                  mode={mode}
+                  activeModeMeta={activeModeMeta}
+                  isSmartLimitMode={isSmartLimitMode}
+                  breakStrictness={breakStrictness}
+                  equalParts={equalParts}
+                  equalPartsInput={equalPartsInput}
+                  headingMaxLevel={headingMaxLevel}
+                  linesPerChunk={linesPerChunk}
+                  linesInput={linesInput}
+                  customDelimiter={customDelimiter}
+                  delimiterPlacement={delimiterPlacement}
+                  packToLimit={packToLimit}
+                  unit={unit}
+                  maxLimit={maxLimit}
+                  limitInput={limitInput}
+                  activePresetId={activePresetId}
+                  limitControlsNote={limitControlsNote}
+                  overlapChars={overlapChars}
+                  includeFileHeader={includeFileHeader}
+                  includeFileNameInHeader={includeFileNameInHeader}
+                  sourceFileName={sourceFileName}
+                  splitNamePattern={splitNamePattern}
+                  addChatWrapper={addChatWrapper}
+                  autoRepairFences={autoRepairFences}
+                  fenceModeAvailable={fenceModeAvailable}
+                  totalChunks={totalChunks}
+                  isLossless={splitResult.isLossless}
+                  compact
+                  onSetMode={setMode}
+                  onSetBreakStrictness={setBreakStrictness}
+                  onEqualPartsChange={handleEqualPartsChange}
+                  onEqualPartsBlur={handleEqualPartsBlur}
+                  onSelectEqualPartsPreset={(n) => {
+                    setEqualParts(n);
+                    setEqualPartsInput(String(n));
+                  }}
+                  onSetHeadingMaxLevel={setHeadingMaxLevel}
+                  onLinesChange={handleLinesChange}
+                  onLinesBlur={handleLinesBlur}
+                  onSelectLinesPreset={(n) => {
+                    setLinesPerChunk(n);
+                    setLinesInput(String(n));
+                  }}
+                  onSetCustomDelimiter={setCustomDelimiter}
+                  onSetDelimiterPlacement={setDelimiterPlacement}
+                  onTogglePackToLimit={() => setPackToLimit((prev) => !prev)}
+                  onSetUnit={setUnit}
+                  onSelectPreset={handleSelectPreset}
+                  onLimitInputChange={handleLimitInputChange}
+                  onLimitInputBlur={handleLimitInputBlur}
+                  onSetOverlapChars={setOverlapChars}
+                  onToggleFileHeader={() => setIncludeFileHeader((prev) => !prev)}
+                  onToggleFileNameInHeader={() => setIncludeFileNameInHeader((prev) => !prev)}
+                  onChangeSplitNamePattern={setSplitNamePattern}
+                  onToggleChatWrapper={() => setAddChatWrapper((prev) => !prev)}
+                  onToggleRepairFences={() => setAutoRepairFences((prev) => !prev)}
+                  onResetDefaults={handleResetRulesDefaults}
+                  onGoToParts={() => handleSelectTab('parts')}
+                />
+              ))}
 
-            {activeTab === 'parts' && (
-              <MobilePartsView
-                chunks={splitResult.chunks}
-                visibleChunks={visibleChunks}
-                totalChunks={totalChunks}
-                visibleCount={visibleCount}
-                copiedIndices={copiedIndices}
-                copiedCount={copiedCount}
-                recentlyCopiedIndex={recentlyCopiedIndex}
-                collapsedIndices={collapsedIndices}
-                allCollapsed={allCollapsed}
-                allCopied={allCopied}
-                nextUncopiedPart={nextUncopiedPart}
-                unit={unit}
-                maxLimit={maxLimit}
-                readingFont={readingFont}
-                isLossless={splitResult.isLossless}
-                overLimitCount={splitResult.overLimitCount}
-                hardSplitCount={splitResult.hardSplitCount}
-                onCopyChunk={handleCopyChunk}
-                onDownloadChunk={handleDownloadChunk}
-                onToggleCollapse={handleToggleCollapse}
-                onToggleCollapseAll={handleToggleCollapseAll}
-                onDownloadAll={handleDownloadAll}
-                onResetCopied={() => {
-                  setCopiedIndices(new Set());
-                  setRecentlyCopiedIndex(null);
-                  setLiveAnnouncement('Reset copied progress.');
-                }}
-                onCopyNext={handleCopyNextUncopied}
-                onShowMore={() =>
-                  setVisibleCount((prev) => Math.min(totalChunks, prev + VISIBLE_INCREMENT))
-                }
-                onGoToSource={() => handleSelectTab('source')}
-                onLoadSample={handleLoadSample}
-                onUploadClick={() => fileInputRef.current?.click()}
-                setCardRef={setCardRef}
-              />
-            )}
+            {activeTab === 'parts' &&
+              (activeWorkspaceKind === 'sheet' ? (
+                <SheetPartsPanel
+                  sheet={sheet}
+                  readingFont={readingFont}
+                  compact
+                  onUploadClick={() => fileInputRef.current?.click()}
+                  onGoToSource={() => handleSelectTab('source')}
+                />
+              ) : (
+                <MobilePartsView
+                  chunks={splitResult.chunks}
+                  visibleChunks={visibleChunks}
+                  totalChunks={totalChunks}
+                  visibleCount={visibleCount}
+                  copiedIndices={copiedIndices}
+                  copiedCount={copiedCount}
+                  recentlyCopiedIndex={recentlyCopiedIndex}
+                  collapsedIndices={collapsedIndices}
+                  allCollapsed={allCollapsed}
+                  allCopied={allCopied}
+                  nextUncopiedPart={nextUncopiedPart}
+                  unit={unit}
+                  maxLimit={maxLimit}
+                  readingFont={readingFont}
+                  isLossless={splitResult.isLossless}
+                  overLimitCount={splitResult.overLimitCount}
+                  hardSplitCount={splitResult.hardSplitCount}
+                  onCopyChunk={handleCopyChunk}
+                  onDownloadChunk={handleDownloadChunk}
+                  onToggleCollapse={handleToggleCollapse}
+                  onToggleCollapseAll={handleToggleCollapseAll}
+                  onDownloadAll={handleDownloadAll}
+                  onResetCopied={() => {
+                    setCopiedIndices(new Set());
+                    setRecentlyCopiedIndex(null);
+                    setLiveAnnouncement('Reset copied progress.');
+                  }}
+                  onCopyNext={handleCopyNextUncopied}
+                  onShowMore={() =>
+                    setVisibleCount((prev) => Math.min(totalChunks, prev + VISIBLE_INCREMENT))
+                  }
+                  onGoToSource={() => handleSelectTab('source')}
+                  onLoadSample={handleLoadSample}
+                  onUploadClick={() => fileInputRef.current?.click()}
+                  setCardRef={setCardRef}
+                />
+              ))}
 
             {activeTab === 'history' && (
               <HistoryView
                 entries={historyEntries}
                 activeEntryId={activeHistoryId}
-                hasCurrentSource={Boolean(sourceText.trim())}
+                hasCurrentSource={Boolean(sourceText.trim() || sheet.hasData)}
                 readingFont={readingFont}
                 compact
                 onRestore={handleRestoreHistoryEntry}
@@ -2452,7 +2023,7 @@ export default function App() {
           <MobileNavBar
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
-            partsCount={totalChunks}
+            partsCount={activePartsCount}
             historyCount={historyEntries.filter((e) => !e.archived).length}
             hasIssue={hasSegmentIssue}
           />
@@ -2460,7 +2031,7 @@ export default function App() {
           <MobileMenuSheet
             open={mobileMenuOpen}
             theme={theme}
-            hasSourceText={Boolean(sourceText)}
+            hasSourceText={Boolean(sourceText || sheet.hasData)}
             onClose={() => setMobileMenuOpen(false)}
             onOpenTab={handleSelectTab}
             onToggleTheme={handleToggleTheme}
@@ -2475,7 +2046,7 @@ export default function App() {
           <TabletSidebar
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
-            partsCount={totalChunks}
+            partsCount={activePartsCount}
             historyCount={historyEntries.filter((e) => !e.archived).length}
             hasIssue={hasSegmentIssue}
             theme={theme}
@@ -2489,8 +2060,8 @@ export default function App() {
           >
             <div className="mx-auto max-w-[1040px]">
               {activeTab !== 'history' && (
-                <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[#DCDCDC] pb-4 dark:border-[#242424]">
-                  <h1 className="text-[22px] font-semibold tracking-tight text-[#1A1A1A] dark:text-[#EAEAEA]">
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-black/[0.06] pb-4 dark:border-white/[0.07]">
+                  <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[#141619] dark:text-[#F2F4F6]">
                     {activeTab === 'source'
                       ? 'Split workspace'
                       : activeTab === 'rules'
@@ -2499,15 +2070,17 @@ export default function App() {
                       ? 'Segments'
                       : 'Guide & FAQ'}
                   </h1>
-                  <div className="flex items-center gap-3 text-[12.5px] text-neutral-500 tabular-nums dark:text-neutral-400">
+                  <div className="flex items-center gap-3 text-[12.5px] text-[#666C75] tabular-nums dark:text-[#8E95A0]">
                     <span>
-                      {activeModeMeta.label} · {maxLimit.toLocaleString()} {unit === 'bytes' ? 'bytes' : 'chars'}
+                      {activeWorkspaceKind === 'sheet'
+                        ? `${sheet.activeModeMeta.label} · ${sheet.outputFormat.toUpperCase()}`
+                        : `${activeModeMeta.label} · ${maxLimit.toLocaleString()} ${unit === 'bytes' ? 'bytes' : 'chars'}`}
                     </span>
                     {activeTab === 'source' && (
                       <button
                         type="button"
                         onClick={() => handleSelectTab('rules')}
-                        className="inline-flex h-9 items-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3 text-xs font-medium text-[#2A2A2A] transition-colors hover:bg-[#EAEAEA] active:scale-[0.97] whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#D4D4D4] dark:hover:bg-[#242424]"
+                        className="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-[10px] bg-[#ECEEF0] px-3 text-[12.5px] font-medium text-[#24282E] transition-colors hover:bg-[#E2E5E9] active:scale-[0.98] dark:bg-[#22252A] dark:text-[#DCE0E6] dark:hover:bg-[#2B2F36]"
                       >
                         Adjust rules
                       </button>
@@ -2518,47 +2091,111 @@ export default function App() {
 
               {activeTab === 'source' && (
                 <div className="grid grid-cols-1 min-[900px]:grid-cols-12 items-start gap-6">
-                  <div className="min-[900px]:col-span-6 min-w-0">{sourceSection}</div>
-                  <div className="min-[900px]:col-span-6 min-w-0">{segmentsSection}</div>
+                  <div className="min-[900px]:col-span-6 min-w-0">
+                    {activeWorkspaceKind === 'sheet' ? (
+                      <SheetSourcePanel
+                        sheet={sheet}
+                        readingFont={readingFont}
+                        toolbarSlot={workspaceModeToolbar}
+                        onPasteTextChange={handleSheetPasteTextChange}
+                        onUploadClick={() => fileInputRef.current?.click()}
+                        onNewBlank={handleNewBlank}
+                        onClearAll={handleClear}
+                        onDropFile={readFileIntoEditor}
+                        onChangeFont={setReadingFont}
+                        canSaveToHistory
+                      />
+                    ) : (
+                      sourceSection
+                    )}
+                  </div>
+                  <div className="min-[900px]:col-span-6 min-w-0">
+                    {activeWorkspaceKind === 'sheet' ? (
+                      <SheetPartsPanel
+                        sheet={sheet}
+                        readingFont={readingFont}
+                        onUploadClick={() => fileInputRef.current?.click()}
+                        onLoadTextSample={handleLoadSample}
+                      />
+                    ) : (
+                      segmentsSection
+                    )}
+                  </div>
                 </div>
               )}
 
-              {activeTab === 'rules' && (
-                <div className="space-y-6">
-                  <div className="grid grid-cols-1 min-[840px]:grid-cols-12 items-start gap-6">
-                    <div className="min-[840px]:col-span-6 min-w-0">{splitRulesSection}</div>
-                    <div className="min-[840px]:col-span-6 min-w-0">{aiLimitsSection}</div>
+              {activeTab === 'rules' &&
+                (activeWorkspaceKind === 'sheet' ? (
+                  <div className="space-y-6">
+                    <SheetRulesPanel sheet={sheet} />
+                    {sheet.totalParts > 0 && (
+                      <div className="flex items-center justify-between gap-4 rounded-[20px] bg-[#FAFAFA] px-5 py-3.5 text-[13.5px] ring-1 ring-black/[0.055] dark:bg-[#17191C] dark:ring-white/[0.07]">
+                        <span className="inline-flex items-center gap-2 font-medium text-[#141619] tabular-nums dark:text-[#F0F2F5]">
+                          {sheet.splitResult.isLossless ? (
+                            <CheckCircle2 className="h-4 w-4 text-[#1F6B50] dark:text-[#6FC4A4]" aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle className="h-4 w-4 text-[#943131] dark:text-[#E59595]" aria-hidden="true" />
+                          )}
+                          {sheet.totalParts} {sheet.totalParts === 1 ? 'part' : 'parts'} ·{' '}
+                          {sheet.splitResult.isLossless ? 'Lossless verified' : 'Check failed'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab('parts')}
+                          className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-[11px] bg-[#181A1D] px-4 text-[13px] font-semibold text-[#F8F9FA] transition-all hover:bg-[#272A30] active:scale-[0.98] dark:bg-[#EAECEF] dark:text-[#121417] dark:hover:bg-[#DADEE3]"
+                        >
+                          <span>Open segments</span>
+                          <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {totalChunks > 0 && (
-                    <div className="flex items-center justify-between gap-4 rounded-xl border border-[#D8D8D8] bg-[#F4F4F4] px-5 py-3.5 text-[13.5px] dark:border-[#262626] dark:bg-[#161616]">
-                      <span className="inline-flex items-center gap-2 font-medium text-[#1F1F1F] tabular-nums dark:text-[#DFDFDF]">
-                        {splitResult.isLossless ? (
-                          <CheckCircle2 className="h-4 w-4 text-[#37614E] dark:text-[#78B097]" aria-hidden="true" />
-                        ) : (
-                          <AlertTriangle className="h-4 w-4 text-[#8C3B3B] dark:text-[#DC9494]" aria-hidden="true" />
-                        )}
-                        {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ·{' '}
-                        {splitResult.isLossless ? 'Lossless verified' : 'Check failed'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab('parts')}
-                        className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#262626] px-4 text-[13px] font-semibold text-[#F4F4F4] hover:bg-[#383838] active:scale-[0.97] whitespace-nowrap shrink-0 dark:bg-[#D4D4D4] dark:text-[#141414]"
-                      >
-                        <span>Open segments</span>
-                        <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      </button>
-                    </div>
+                ) : (
+                  <div className="space-y-6">
+                    {rulesSection}
+                    {totalChunks > 0 && (
+                      <div className="flex items-center justify-between gap-4 rounded-[20px] bg-[#FAFAFA] px-5 py-3.5 text-[13.5px] ring-1 ring-black/[0.055] dark:bg-[#17191C] dark:ring-white/[0.07]">
+                        <span className="inline-flex items-center gap-2 font-medium text-[#141619] tabular-nums dark:text-[#F0F2F5]">
+                          {splitResult.isLossless ? (
+                            <CheckCircle2 className="h-4 w-4 text-[#1F6B50] dark:text-[#6FC4A4]" aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle className="h-4 w-4 text-[#943131] dark:text-[#E59595]" aria-hidden="true" />
+                          )}
+                          {totalChunks} {totalChunks === 1 ? 'part' : 'parts'} ·{' '}
+                          {splitResult.isLossless ? 'Lossless verified' : 'Check failed'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab('parts')}
+                          className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-[11px] bg-[#181A1D] px-4 text-[13px] font-semibold text-[#F8F9FA] transition-all hover:bg-[#272A30] active:scale-[0.98] dark:bg-[#EAECEF] dark:text-[#121417] dark:hover:bg-[#DADEE3]"
+                        >
+                          <span>Open segments</span>
+                          <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+              {activeTab === 'parts' && (
+                <div className="mx-auto max-w-3xl">
+                  {activeWorkspaceKind === 'sheet' ? (
+                    <SheetPartsPanel
+                      sheet={sheet}
+                      readingFont={readingFont}
+                      onUploadClick={() => fileInputRef.current?.click()}
+                      onLoadTextSample={handleLoadSample}
+                    />
+                  ) : (
+                    segmentsSection
                   )}
                 </div>
               )}
-
-              {activeTab === 'parts' && <div className="mx-auto max-w-3xl">{segmentsSection}</div>}
               {activeTab === 'history' && (
                 <HistoryView
                   entries={historyEntries}
                   activeEntryId={activeHistoryId}
-                  hasCurrentSource={Boolean(sourceText.trim())}
+                  hasCurrentSource={Boolean(sourceText.trim() || sheet.hasData)}
                   readingFont={readingFont}
                   onRestore={handleRestoreHistoryEntry}
                   onArchiveMany={handleArchiveHistoryMany}
@@ -2577,8 +2214,8 @@ export default function App() {
 
       {viewport === 'desktop' && (
         <>
-          {/* Top Bar Contract: Wordmark — 4 clean links — 1 action */}
-          <header className="sticky top-0 z-30 border-b border-[#D6D6D6] bg-[#ECECEC]/97 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-[#242424] dark:bg-[#101010]/97 dark:shadow-[0_1px_8px_rgba(0,0,0,0.35)]">
+          {/* Top Bar Contract: Wordmark — 4 clean links — Updates & Appearance */}
+          <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-[#F0F1F2]/90 backdrop-blur-xl dark:border-white/[0.07] dark:bg-[#0E0F11]/90">
             <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-8 px-5 sm:px-8 lg:px-10">
               <button
                 type="button"
@@ -2586,15 +2223,15 @@ export default function App() {
                   setDesktopView('workspace');
                   window.scrollTo({ top: 0, behavior: 'auto' });
                 }}
-                className="inline-flex items-center gap-2.5 text-[19px] font-bold tracking-tight text-[#1F1F1F] dark:text-[#DFDFDF] whitespace-nowrap shrink-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
+                className="inline-flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-sm text-[18px] font-bold tracking-[-0.022em] text-[#141619] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:text-[#F2F4F6] dark:focus-visible:ring-white/25"
               >
                 <BrandIcon className="h-6 w-6" />
-                <span>ChunkStudio</span>
+                <span>ChunkMe</span>
               </button>
 
               <nav
                 aria-label="Primary navigation"
-                className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-600 dark:text-neutral-400"
+                className="hidden items-center gap-7 text-[13.5px] font-medium text-[#626870] md:flex dark:text-[#8E95A0]"
               >
                 <button
                   type="button"
@@ -2603,10 +2240,10 @@ export default function App() {
                     window.scrollTo({ top: 0, behavior: 'auto' });
                   }}
                   aria-current={desktopView === 'workspace' ? 'page' : undefined}
-                  className={`transition-colors whitespace-nowrap shrink-0 ${
+                  className={`shrink-0 whitespace-nowrap transition-colors ${
                     desktopView === 'workspace'
-                      ? 'text-[#171717] dark:text-[#F0F0F0] font-semibold'
-                      : 'hover:text-neutral-900 dark:hover:text-neutral-100'
+                      ? 'font-semibold text-[#141619] dark:text-[#F2F4F6]'
+                      : 'hover:text-[#141619] dark:hover:text-[#F2F4F6]'
                   }`}
                 >
                   Workspace
@@ -2618,10 +2255,10 @@ export default function App() {
                     window.scrollTo({ top: 0, behavior: 'auto' });
                   }}
                   aria-current={desktopView === 'history' ? 'page' : undefined}
-                  className={`transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  className={`shrink-0 whitespace-nowrap tabular-nums transition-colors ${
                     desktopView === 'history'
-                      ? 'text-[#171717] dark:text-[#F0F0F0] font-semibold'
-                      : 'hover:text-neutral-900 dark:hover:text-neutral-100'
+                      ? 'font-semibold text-[#141619] dark:text-[#F2F4F6]'
+                      : 'hover:text-[#141619] dark:hover:text-[#F2F4F6]'
                   }`}
                 >
                   {historyEntries.filter((e) => !e.archived).length > 0
@@ -2631,26 +2268,26 @@ export default function App() {
                 <a
                   href="#how-it-works"
                   onClick={() => setDesktopView('workspace')}
-                  className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+                  className="shrink-0 whitespace-nowrap transition-colors hover:text-[#141619] dark:hover:text-[#F2F4F6]"
                 >
                   Guide
                 </a>
                 <a
                   href="#faq"
                   onClick={() => setDesktopView('workspace')}
-                  className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap shrink-0"
+                  className="shrink-0 whitespace-nowrap transition-colors hover:text-[#141619] dark:hover:text-[#F2F4F6]"
                 >
                   FAQ
                 </a>
               </nav>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setUpdateModalOpen(true)}
                   aria-label="Check for updates"
                   title="Check for updates"
-                  className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#ECEEF0]/90 text-[#353B43] transition-colors duration-150 hover:bg-[#E2E5E9] hover:text-[#141619] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A]/85 dark:text-[#CFD5DD] dark:hover:bg-[#2B2F36] dark:hover:text-[#F2F4F6]"
                 >
                   <ArrowDownToLine className="h-4 w-4 shrink-0" aria-hidden="true" />
                 </button>
@@ -2659,16 +2296,16 @@ export default function App() {
                   type="button"
                   onClick={handleToggleTheme}
                   aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                  className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-[#D4D4D4] bg-[#F4F4F4] px-3.5 text-xs font-medium text-[#3A3A3A] transition-colors duration-150 hover:bg-[#EAEAEA] hover:text-[#1F1F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 whitespace-nowrap shrink-0 dark:border-[#2C2C2C] dark:bg-[#1B1B1B] dark:text-[#CFCFCF] dark:hover:bg-[#242424]"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#ECEEF0]/90 px-3 text-[12.5px] font-medium text-[#353B43] transition-colors duration-150 hover:bg-[#E2E5E9] hover:text-[#141619] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/25 dark:bg-[#22252A]/85 dark:text-[#CFD5DD] dark:hover:bg-[#2B2F36] dark:hover:text-[#F2F4F6]"
                 >
                   {theme === 'dark' ? (
                     <>
-                      <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>Light</span>
                     </>
                   ) : (
                     <>
-                      <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>Dark</span>
                     </>
                   )}
@@ -2677,13 +2314,13 @@ export default function App() {
             </div>
           </header>
 
-          {/* Main Studio or Dedicated History Area */}
+          {/* Unified Smart Workspace or Dedicated History Area */}
           {desktopView === 'history' ? (
-            <main id="workspace" className="mx-auto min-h-[72svh] max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-9 pb-20">
+            <main id="workspace" className="mx-auto min-h-[72svh] max-w-[1360px] px-5 pt-9 pb-20 sm:px-8 lg:px-10">
               <HistoryView
                 entries={historyEntries}
                 activeEntryId={activeHistoryId}
-                hasCurrentSource={Boolean(sourceText.trim())}
+                hasCurrentSource={Boolean(sourceText.trim() || sheet.hasData)}
                 readingFont={readingFont}
                 onRestore={handleRestoreHistoryEntry}
                 onArchiveMany={handleArchiveHistoryMany}
@@ -2696,29 +2333,58 @@ export default function App() {
             </main>
           ) : (
             <>
-              <main id="workspace" className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-10 pt-8 sm:pt-10 pb-16">
+              <main id="workspace" className="mx-auto max-w-[1360px] px-5 pt-8 pb-16 sm:px-8 sm:pt-10 lg:px-10">
                 <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
                   <div className="max-w-2xl">
-                    <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.18] text-[#1F1F1F] dark:text-[#DFDFDF] [text-wrap:balance]">
-                      Lossless text splitter
+                    <h1 className="text-[28px] leading-[1.16] font-semibold tracking-[-0.028em] text-[#141619] [text-wrap:balance] sm:text-[34px] dark:text-[#F2F4F6]">
+                      Lossless file &amp; table splitter
                     </h1>
-                    <p className="mt-2 text-[15px] leading-[1.6] text-neutral-600 dark:text-neutral-400">
-                      Split files, code, and scripts cleanly—then fit AI or TTS limits.
+                    <p className="mt-2 text-[14.5px] leading-[1.6] text-[#5F656D] dark:text-[#9299A3]">
+                      Split text, code, scripts, Excel sheets, CSV, and tables in one smart workspace.
                     </p>
                   </div>
-                  <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap pb-1">
+                  <p className="whitespace-nowrap pb-1 text-[12px] font-medium text-[#767C85] dark:text-[#868D97]">
                     Local only
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
-                  <div className="lg:col-span-6 space-y-6">
-                    {sourceSection}
-                    {splitRulesSection}
-                    {aiLimitsSection}
+                {activeWorkspaceKind === 'sheet' ? (
+                  <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+                    <div className="lg:col-span-6 space-y-6 min-w-0">
+                      <SheetSourcePanel
+                        sheet={sheet}
+                        readingFont={readingFont}
+                        showStepNumber
+                        toolbarSlot={workspaceModeToolbar}
+                        onPasteTextChange={handleSheetPasteTextChange}
+                        onUploadClick={() => fileInputRef.current?.click()}
+                        onNewBlank={handleNewBlank}
+                        onClearAll={handleClear}
+                        onDropFile={readFileIntoEditor}
+                        onChangeFont={setReadingFont}
+                        canSaveToHistory
+                      />
+                      <SheetRulesPanel sheet={sheet} showStepNumber />
+                    </div>
+                    <div className="lg:col-span-6 min-w-0">
+                      <SheetPartsPanel
+                        sheet={sheet}
+                        readingFont={readingFont}
+                        showStepNumber
+                        onUploadClick={() => fileInputRef.current?.click()}
+                        onLoadTextSample={handleLoadSample}
+                      />
+                    </div>
                   </div>
-                  <div className="lg:col-span-6">{segmentsSection}</div>
-                </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+                    <div className="lg:col-span-6 space-y-6 min-w-0">
+                      {sourceSection}
+                      {rulesSection}
+                    </div>
+                    <div className="lg:col-span-6 min-w-0">{segmentsSection}</div>
+                  </div>
+                )}
               </main>
 
               {/* Editorial Guide & FAQ */}
@@ -2727,12 +2393,12 @@ export default function App() {
           )}
 
           {/* Minimal Footer */}
-          <footer className="border-t border-[#D6D6D6] dark:border-[#262626]">
-            <div className="mx-auto flex max-w-[1360px] flex-col gap-2 px-5 py-7 text-xs text-neutral-500 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10 dark:text-neutral-400">
-              <span>ChunkStudio — Lossless text splitter</span>
+          <footer className="border-t border-black/[0.06] dark:border-white/[0.07]">
+            <div className="mx-auto flex max-w-[1360px] flex-col gap-2 px-5 py-7 text-[12px] text-[#6B717A] sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10 dark:text-[#868D97]">
+              <span>ChunkMe — Lossless file &amp; table splitter</span>
               <a
                 href="#workspace"
-                className="hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors whitespace-nowrap"
+                className="whitespace-nowrap transition-colors hover:text-[#141619] dark:hover:text-[#F2F4F6]"
               >
                 Top
               </a>

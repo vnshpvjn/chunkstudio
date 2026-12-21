@@ -48,20 +48,20 @@ export function TabletSidebar({
   return (
     <aside
       aria-label="Tablet navigation"
-      className="sticky top-0 z-30 flex h-[100svh] w-[84px] shrink-0 flex-col items-center justify-between border-r border-[#DCDCDC] bg-[#F4F4F4] py-5 pl-[env(safe-area-inset-left)] dark:border-[#242424] dark:bg-[#141414]"
+      className="sticky top-0 z-30 flex h-[100svh] w-[82px] shrink-0 flex-col items-center justify-between border-r border-black/[0.06] bg-[#FAFAFA] py-5 pl-[env(safe-area-inset-left)] dark:border-white/[0.065] dark:bg-[#141619]"
     >
       <div className="flex w-full flex-col items-center gap-6">
         <button
           type="button"
           onClick={() => onSelectTab('source')}
-          aria-label="ChunkStudio home"
-          title="ChunkStudio"
-          className="flex h-11 w-11 items-center justify-center rounded-xl transition-transform duration-150 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40"
+          aria-label="ChunkMe home"
+          title="ChunkMe"
+          className="flex h-11 w-11 items-center justify-center rounded-[12px] transition-transform duration-150 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/20 dark:focus-visible:ring-white/20"
         >
           <BrandIcon className="h-8 w-8" />
         </button>
 
-        <nav className="flex w-full flex-col items-center gap-1.5 px-2">
+        <nav className="flex w-full flex-col items-center gap-1 px-2">
           {TABLET_TABS.map(({ id, label, Icon }) => {
             const isActive = activeTab === id;
             const badgeCount = id === 'parts' ? partsCount : id === 'history' ? historyCount : 0;
@@ -81,15 +81,15 @@ export function TabletSidebar({
                 onClick={() => onSelectTab(id)}
                 aria-current={isActive ? 'page' : undefined}
                 aria-label={ariaLabel}
-                className={`relative flex min-h-[54px] w-full flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 transition-colors duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 ${
+                className={`relative flex min-h-[54px] w-full flex-col items-center justify-center gap-1.5 rounded-[12px] px-1.5 transition-colors duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/20 dark:focus-visible:ring-white/20 ${
                   isActive
-                    ? 'bg-[#E4E4E4] text-[#171717] dark:bg-[#242424] dark:text-[#F0F0F0]'
-                    : 'text-[#666666] hover:bg-[#EBEBEB] hover:text-[#1F1F1F] dark:text-[#929292] dark:hover:bg-[#1E1E1E] dark:hover:text-[#DCDCDC]'
+                    ? 'bg-[#ECEEF0] text-[#141619] dark:bg-[#24282E] dark:text-[#F2F4F6]'
+                    : 'text-[#6D737C] hover:bg-[#F3F4F6] hover:text-[#181A1D] dark:text-[#8E95A0] dark:hover:bg-[#1E2126] dark:hover:text-[#E2E6EC]'
                 }`}
               >
                 <span className="relative flex items-center justify-center">
                   <Icon
-                    className={`h-[20px] w-[20px] shrink-0 ${
+                    className={`h-[19px] w-[19px] shrink-0 ${
                       isActive ? 'stroke-[2.1]' : 'stroke-[1.65]'
                     }`}
                     aria-hidden="true"
@@ -99,10 +99,10 @@ export function TabletSidebar({
                       aria-hidden="true"
                       className={`absolute -top-1.5 left-4.5 text-[10px] font-semibold leading-none tabular-nums ${
                         id === 'parts' && hasIssue
-                          ? 'text-[#7A4F1C] dark:text-[#D8B480]'
+                          ? 'text-[#8E5B17] dark:text-[#E4B675]'
                           : isActive
-                          ? 'text-[#1F1F1F] dark:text-[#E5E5E5]'
-                          : 'text-[#666666] dark:text-[#969696]'
+                          ? 'text-[#141619] dark:text-[#F2F4F6]'
+                          : 'text-[#6D737C] dark:text-[#8E95A0]'
                       }`}
                     >
                       {badgeCount > 99 ? '99+' : badgeCount}
@@ -128,9 +128,9 @@ export function TabletSidebar({
           onClick={onOpenUpdates}
           aria-label="Check for updates"
           title="Check for updates"
-          className="flex h-11 w-11 items-center justify-center rounded-xl text-[#4A4A4A] transition-colors duration-150 hover:bg-[#E8E8E8] hover:text-[#171717] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:text-[#B8B8B8] dark:hover:bg-[#222222] dark:hover:text-[#F0F0F0]"
+          className="flex h-10 w-10 items-center justify-center rounded-[11px] text-[#4E545E] transition-colors duration-150 hover:bg-[#ECEEF0] hover:text-[#141619] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/20 dark:text-[#AEB5BF] dark:hover:bg-[#22252A] dark:hover:text-[#F2F4F6] dark:focus-visible:ring-white/20"
         >
-          <ArrowDownToLine className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+          <ArrowDownToLine className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
         </button>
 
         <button
@@ -138,12 +138,12 @@ export function TabletSidebar({
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
-          className="flex h-11 w-11 items-center justify-center rounded-xl text-[#4A4A4A] transition-colors duration-150 hover:bg-[#E8E8E8] hover:text-[#171717] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500/40 dark:text-[#B8B8B8] dark:hover:bg-[#222222] dark:hover:text-[#F0F0F0]"
+          className="flex h-10 w-10 items-center justify-center rounded-[11px] text-[#4E545E] transition-colors duration-150 hover:bg-[#ECEEF0] hover:text-[#141619] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#181A1D]/20 dark:text-[#AEB5BF] dark:hover:bg-[#22252A] dark:hover:text-[#F2F4F6] dark:focus-visible:ring-white/20"
         >
           {theme === 'dark' ? (
-            <Sun className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+            <Sun className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
           ) : (
-            <Moon className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+            <Moon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
           )}
         </button>
       </div>

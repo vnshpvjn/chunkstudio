@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ChunkStudio",
-  "version": "1.4.0",
+  "productName": "ChunkMe",
+  "version": "1.5.0",
   "identifier": "io.chunkstudio.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "ChunkStudio",
+        "title": "ChunkMe",
         "width": 1280,
         "height": 840,
         "minWidth": 820,
@@ -30,8 +30,8 @@
     "active": true,
     "targets": "all",
     "category": "Utility",
-    "shortDescription": "Lossless text, Markdown, code, and script splitter",
-    "longDescription": "Split long text, Markdown, code, and voiceover scripts into paste-ready segments for AI chats and TTS engines with 100% zero data loss and FNV-1a checksum verification.",
+    "shortDescription": "Lossless text, code, script, and spreadsheet splitter",
+    "longDescription": "Split long text, Markdown, code, voiceover scripts, Excel workbooks, CSVs, and tables locally with verified zero data loss and FNV-1a checksum verification.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

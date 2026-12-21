@@ -1,8 +1,8 @@
 [package]
 name = "chunkstudio"
-version = "1.4.0"
-description = "Lossless text, Markdown, code, and script splitter"
-authors = ["ChunkStudio"]
+version = "1.5.0"
+description = "Lossless text, code, script, and spreadsheet splitter"
+authors = ["ChunkMe"]
 license = "MIT"
 edition = "2021"
 rust-version = "1.77.2"

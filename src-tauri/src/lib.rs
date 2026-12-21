@@ -360,8 +360,8 @@ async fn download_and_install_asset(
                         .map(|entry| entry.path());
 
                     if let Some(src_app) = app_src {
-                        let dest_app = std::path::PathBuf::from("/Applications/ChunkStudio.app");
-                        let staged_app = std::path::PathBuf::from("/Applications/ChunkStudio.app.new");
+                        let dest_app = std::path::PathBuf::from("/Applications/ChunkMe.app");
+                        let staged_app = std::path::PathBuf::from("/Applications/ChunkMe.app.new");
                         let _ = std::fs::remove_dir_all(&staged_app);
 
                         let copy_ok = Command::new("ditto")
@@ -377,7 +377,7 @@ async fn download_and_install_asset(
                             .status();
 
                         if copy_ok {
-                            let backup_app = std::path::PathBuf::from("/Applications/ChunkStudio.app.bak");
+                            let backup_app = std::path::PathBuf::from("/Applications/ChunkMe.app.bak");
                             let _ = std::fs::remove_dir_all(&backup_app);
                             let had_existing = dest_app.exists();
                             let backed_up = if had_existing {
@@ -390,7 +390,7 @@ async fn download_and_install_asset(
                                 let _ = std::fs::remove_file(&dest);
                                 let _ = Command::new("open").arg(&dest_app).spawn();
                                 app.exit(0);
-                                return Ok("Updated ChunkStudio and restarting…".to_string());
+                                return Ok("Updated ChunkMe and restarting…".to_string());
                             }
                             if had_existing && backup_app.exists() && !dest_app.exists() {
                                 let _ = std::fs::rename(&backup_app, &dest_app);
@@ -407,7 +407,7 @@ async fn download_and_install_asset(
 
                 // Fallback: open the downloaded DMG in Finder for drag-to-Applications
                 let _ = Command::new("open").arg(&dest).spawn();
-                return Ok("Opened DMG installer. Drag ChunkStudio to Applications.".to_string());
+                return Ok("Opened DMG installer. Drag ChunkMe to Applications.".to_string());
             }
 
             let _ = &app;
@@ -558,5 +558,5 @@ pub fn run() {
 
     builder
         .run(context)
-        .expect("error while running ChunkStudio");
+        .expect("error while running ChunkMe");
 }
